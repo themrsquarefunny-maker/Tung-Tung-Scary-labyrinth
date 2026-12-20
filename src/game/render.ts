@@ -768,17 +768,18 @@ export class Renderer {
   private w = 0;
   private h = 0;
   private dpr = 1;
-  /** light falloff is smooth, so the mask is composited at half resolution */
-  private readonly maskScale = 0.5;
+  /** light falloff is smooth, so the mask is composited at reduced resolution */
+  private maskScale = 0.4;
   private floorPat: CanvasPattern | null;
   private wallPat: CanvasPattern | null;
   private grainPat: CanvasPattern | null;
   private lightCache = new Map<string, Pt[]>();
   private cacheVersion = -1;
   private visibleLamps: GameEngine["lamps"] = [];
-  private grainX = 0;
-  private grainY = 0;
-  private grainTick = -1;
+  /** Chunk-based static terrain cache: 8x8 tile offscreen canvases */
+  private readonly chunkSize = 8;
+  private chunkCache = new Map<string, HTMLCanvasElement>();
+  private chunkMaze: MazeData | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d");
@@ -796,7 +797,9 @@ export class Renderer {
   resize(w: number, h: number) {
     this.w = w;
     this.h = h;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const isMobileLike = w < 900 || h < 900;
+    this.dpr = Math.min(window.devicePixelRatio || 1, isMobileLike ? 1.0 : 1.25);
+    this.maskScale = isMobileLike ? 0.35 : 0.45;
     this.canvas.width = Math.max(1, Math.round(w * this.dpr));
     this.canvas.height = Math.max(1, Math.round(h * this.dpr));
     this.dark.width = Math.max(1, Math.round(this.canvas.width * this.maskScale));
@@ -820,6 +823,49 @@ export class Renderer {
       og.fillStyle = scan;
       og.fillRect(0, 0, w, h);
     }
+    if (this.grainPat) {
+      og.globalAlpha = 0.045;
+      og.fillStyle = this.grainPat;
+      og.fillRect(0, 0, w, h);
+      og.globalAlpha = 1;
+    }
+  }
+
+  /** Render an 8x8 tile chunk once into an offscreen canvas. */
+  private getChunk(maze: MazeData, cx: number, cy: number): HTMLCanvasElement {
+    const key = `${cx},${cy}`;
+    const existing = this.chunkCache.get(key);
+    if (existing) return existing;
+
+    const cs = this.chunkSize;
+    const { cols, rows, walls } = maze;
+    const cStart = cx * cs;
+    const rStart = cy * cs;
+    const cEnd = Math.min(cols, cStart + cs);
+    const rEnd = Math.min(rows, rStart + cs);
+    const cw = Math.max(1, (cEnd - cStart) * TILE);
+    const ch = Math.max(1, (rEnd - rStart) * TILE);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = cw;
+    canvas.height = ch;
+    const g = canvas.getContext("2d");
+    if (g) {
+      g.fillStyle = this.floorPat ?? "#111";
+      g.fillRect(0, 0, cw, ch);
+      g.fillStyle = this.wallPat ?? "#222";
+      for (let r = rStart; r < rEnd; r++) {
+        const rowOff = r * cols;
+        const ry = (r - rStart) * TILE;
+        for (let c = cStart; c < cEnd; c++) {
+          if (walls[rowOff + c] === 1) {
+            g.fillRect((c - cStart) * TILE, ry, TILE, TILE);
+          }
+        }
+      }
+    }
+    this.chunkCache.set(key, canvas);
+    return canvas;
   }
 
   /** Static lamp / generator light polygons, re-cast only when a door changes the grid. */
@@ -835,11 +881,15 @@ export class Renderer {
     const ctx = this.ctx;
     const { w, h, dpr } = this;
     if (!w || !h) return;
-    const { cols, rows, walls } = e.maze;
+    const { cols, rows } = e.maze;
 
     if (this.cacheVersion !== e.doorsOpened) {
       this.lightCache.clear();
       this.cacheVersion = e.doorsOpened;
+    }
+    if (this.chunkMaze !== e.maze) {
+      this.chunkCache.clear();
+      this.chunkMaze = e.maze;
     }
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -860,19 +910,47 @@ export class Renderer {
     ctx.save();
     ctx.translate(-camX, -camY);
 
-    const c0 = Math.max(0, Math.floor(camX / TILE) - 1);
-    const c1 = Math.min(cols - 1, Math.floor((camX + w) / TILE) + 1);
-    const r0 = Math.max(0, Math.floor(camY / TILE) - 1);
-    const r1 = Math.min(rows - 1, Math.floor((camY + h) / TILE) + 1);
-    if (c1 >= c0 && r1 >= r0) {
-      ctx.fillStyle = this.floorPat ?? "#111";
-      ctx.fillRect(c0 * TILE, r0 * TILE, (c1 - c0 + 1) * TILE, (r1 - r0 + 1) * TILE);
-      ctx.fillStyle = this.wallPat ?? "#222";
-      for (let r = r0; r <= r1; r++) {
-        const rowOff = r * cols;
-        const ry = r * TILE;
-        for (let c = c0; c <= c1; c++) {
-          if (walls[rowOff + c] === 1) ctx.fillRect(c * TILE, ry, TILE, TILE);
+    const cs = this.chunkSize;
+    const maxChunkX = Math.max(0, Math.ceil(cols / cs) - 1);
+    const maxChunkY = Math.max(0, Math.ceil(rows / cs) - 1);
+    const chX0 = Math.max(0, Math.floor(camX / (cs * TILE)));
+    const chX1 = Math.min(maxChunkX, Math.floor((camX + w) / (cs * TILE)));
+    const chY0 = Math.max(0, Math.floor(camY / (cs * TILE)));
+    const chY1 = Math.min(maxChunkY, Math.floor((camY + h) / (cs * TILE)));
+
+    for (let cy = chY0; cy <= chY1; cy++) {
+      for (let cx = chX0; cx <= chX1; cx++) {
+        const chunk = this.getChunk(e.maze, cx, cy);
+        ctx.drawImage(chunk, cx * cs * TILE, cy * cs * TILE);
+      }
+    }
+
+    // Preload at most 1 adjacent off-screen chunk per frame to prevent stutter/pop-in
+    let preloaded = false;
+    const px0 = Math.max(0, chX0 - 1);
+    const px1 = Math.min(maxChunkX, chX1 + 1);
+    const py0 = Math.max(0, chY0 - 1);
+    const py1 = Math.min(maxChunkY, chY1 + 1);
+    for (let cy = py0; cy <= py1 && !preloaded; cy++) {
+      for (let cx = px0; cx <= px1 && !preloaded; cx++) {
+        if (cx >= chX0 && cx <= chX1 && cy >= chY0 && cy <= chY1) continue;
+        const key = `${cx},${cy}`;
+        if (!this.chunkCache.has(key)) {
+          this.getChunk(e.maze, cx, cy);
+          preloaded = true;
+        }
+      }
+    }
+
+    // Evict distant chunks to keep mobile memory bounded
+    if (this.chunkCache.size > 36) {
+      const keepPad = 2;
+      for (const key of this.chunkCache.keys()) {
+        const [sx, sy] = key.split(",");
+        const kx = Number(sx);
+        const ky = Number(sy);
+        if (kx < chX0 - keepPad || kx > chX1 + keepPad || ky < chY0 - keepPad || ky > chY1 + keepPad) {
+          this.chunkCache.delete(key);
         }
       }
     }
@@ -1120,22 +1198,7 @@ export class Renderer {
       ctx.fillRect(0, 0, w, h);
     }
 
-    if (this.grainPat) {
-      const gTick = Math.floor(t * 12);
-      if (gTick !== this.grainTick) {
-        this.grainTick = gTick;
-        this.grainX = Math.random() * 128;
-        this.grainY = Math.random() * 128;
-      }
-      ctx.save();
-      ctx.translate(this.grainX, this.grainY);
-      ctx.globalAlpha = 0.055;
-      ctx.fillStyle = this.grainPat;
-      ctx.fillRect(-128, -128, w + 256, h + 256);
-      ctx.restore();
-    }
-
-    // baked vignette + scanlines in a single composite
+    // baked vignette + scanlines + subtle grain in a single composite
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.drawImage(this.overlay, 0, 0);
