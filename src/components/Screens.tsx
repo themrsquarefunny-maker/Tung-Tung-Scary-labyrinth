@@ -152,14 +152,20 @@ export function MenuScreen({
     <div className="fixed inset-0 overflow-y-auto bg-black">
       <div className="fog pointer-events-none fixed inset-0" />
       <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(ellipse_at_center,transparent_30%,black_100%)]" />
-      <div className="relative z-10 mx-auto flex min-h-full max-w-3xl flex-col items-center gap-5 px-5 py-10 text-center">
-        <div className="absolute right-4 top-4">
+      <div className="relative z-10 mx-auto flex min-h-full max-w-3xl flex-col items-center gap-4 px-4 pb-10 pt-14 text-center sm:gap-5 sm:px-5 sm:py-10">
+        <div className="absolute right-3 top-3 sm:right-4 sm:top-4">
           <MuteButton className="pointer-events-auto" />
         </div>
-        <MonsterSVG className="sway h-36 w-auto drop-shadow-[0_0_30px_rgba(200,0,0,0.45)]" />
-        <p className="font-mono text-[11px] tracking-[0.6em] text-red-500/80">A WOODEN NIGHTMARE</p>
-        <h1 className="font-horror flicker text-4xl leading-none text-red-600 sm:text-6xl">ESCAPE FROM</h1>
-        <h2 className="font-horror flicker text-5xl leading-none text-red-500 sm:text-7xl">TUNG TUNG SAHUR</h2>
+        <MonsterSVG className="sway h-28 w-auto drop-shadow-[0_0_30px_rgba(200,0,0,0.45)] sm:h-36" />
+        <p className="font-mono text-[10px] tracking-[0.45em] text-red-500/80 sm:text-[11px] sm:tracking-[0.6em]">
+          A WOODEN NIGHTMARE
+        </p>
+        <h1 className="font-horror flicker max-w-full break-words text-3xl leading-none text-red-600 sm:text-6xl">
+          ESCAPE FROM
+        </h1>
+        <h2 className="font-horror flicker max-w-full break-words text-4xl leading-none text-red-500 sm:text-7xl">
+          TUNG TUNG SAHUR
+        </h2>
 
         <div className="w-full max-w-md">
           <div className="mb-2 font-mono text-[10px] tracking-[0.4em] text-zinc-500">CHOOSE YOUR DREAD</div>

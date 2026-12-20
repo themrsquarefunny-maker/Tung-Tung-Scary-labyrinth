@@ -775,6 +775,10 @@ export class Renderer {
   private grainPat: CanvasPattern | null;
   private lightCache = new Map<string, Pt[]>();
   private cacheVersion = -1;
+  private visibleLamps: GameEngine["lamps"] = [];
+  private grainX = 0;
+  private grainY = 0;
+  private grainTick = -1;
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d");
@@ -860,11 +864,16 @@ export class Renderer {
     const c1 = Math.min(cols - 1, Math.floor((camX + w) / TILE) + 1);
     const r0 = Math.max(0, Math.floor(camY / TILE) - 1);
     const r1 = Math.min(rows - 1, Math.floor((camY + h) / TILE) + 1);
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        const isWall = walls[r * cols + c] === 1;
-        ctx.fillStyle = (isWall ? this.wallPat : this.floorPat) ?? (isWall ? "#222" : "#111");
-        ctx.fillRect(c * TILE, r * TILE, TILE, TILE);
+    if (c1 >= c0 && r1 >= r0) {
+      ctx.fillStyle = this.floorPat ?? "#111";
+      ctx.fillRect(c0 * TILE, r0 * TILE, (c1 - c0 + 1) * TILE, (r1 - r0 + 1) * TILE);
+      ctx.fillStyle = this.wallPat ?? "#222";
+      for (let r = r0; r <= r1; r++) {
+        const rowOff = r * cols;
+        const ry = r * TILE;
+        for (let c = c0; c <= c1; c++) {
+          if (walls[rowOff + c] === 1) ctx.fillRect(c * TILE, ry, TILE, TILE);
+        }
       }
     }
 
@@ -948,7 +957,12 @@ export class Renderer {
     if (cone) lightPoly(dg, cone, camX, camY, sx, sy, coneRange * TILE, "0,0,0", 0.8 + 0.2 * battMul);
     lightPoly(dg, ambient, camX, camY, sx, sy, ambRange * TILE, "0,0,0", 1);
 
-    const visibleLamps = e.lamps.filter((l) => l.intensity > 0.05 && inView(l.x, l.y, LAMP_RANGE * TILE));
+    const visibleLamps = this.visibleLamps;
+    visibleLamps.length = 0;
+    for (let i = 0; i < e.lamps.length; i++) {
+      const l = e.lamps[i];
+      if (l.intensity > 0.05 && inView(l.x, l.y, LAMP_RANGE * TILE)) visibleLamps.push(l);
+    }
     for (const l of visibleLamps) {
       const poly = this.staticLight(e, `l${l.x},${l.y}`, l.x, l.y, LAMP_RANGE);
       lightPoly(dg, poly, camX, camY, l.x * TILE - camX, l.y * TILE - camY, LAMP_RANGE * TILE, "0,0,0", l.intensity * 0.95);
@@ -1107,9 +1121,15 @@ export class Renderer {
     }
 
     if (this.grainPat) {
+      const gTick = Math.floor(t * 12);
+      if (gTick !== this.grainTick) {
+        this.grainTick = gTick;
+        this.grainX = Math.random() * 128;
+        this.grainY = Math.random() * 128;
+      }
       ctx.save();
-      ctx.translate(Math.random() * 128, Math.random() * 128);
-      ctx.globalAlpha = 0.06;
+      ctx.translate(this.grainX, this.grainY);
+      ctx.globalAlpha = 0.055;
       ctx.fillStyle = this.grainPat;
       ctx.fillRect(-128, -128, w + 256, h + 256);
       ctx.restore();

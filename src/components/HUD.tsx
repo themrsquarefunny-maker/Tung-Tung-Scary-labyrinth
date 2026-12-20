@@ -9,7 +9,7 @@ export function fmtTime(s: number): string {
 }
 
 const chip =
-  "rounded-sm border border-red-900/70 bg-black/70 px-3 py-1.5 font-mono text-[11px] tracking-widest text-red-200 transition hover:bg-red-950/80 active:scale-95";
+  "rounded-sm border border-red-900/70 bg-black/70 px-2.5 py-1.5 font-mono text-[10px] tracking-wider text-red-200 transition hover:bg-red-950/80 active:scale-95 sm:px-3 sm:text-[11px] sm:tracking-widest";
 
 export function MuteButton({ className = "" }: { className?: string }) {
   const [muted, setMutedState] = useState(isMuted());
@@ -44,10 +44,10 @@ function Bar({
 }) {
   const pct = Math.round(Math.min(1, Math.max(0, value)) * 100);
   return (
-    <div className="w-36 sm:w-52">
-      <div className="mb-0.5 flex justify-between text-[9px] tracking-[0.2em] text-zinc-400">
-        <span className={warn ? "text-red-400" : ""}>{label}</span>
-        <span className={warn ? "text-red-400" : ""}>{suffix ?? `${pct}%`}</span>
+    <div className="w-32 max-w-[44vw] sm:w-52">
+      <div className="mb-0.5 flex items-center justify-between gap-1 text-[9px] tracking-[0.14em] text-zinc-400 sm:tracking-[0.2em]">
+        <span className={`truncate ${warn ? "text-red-400" : ""}`}>{label}</span>
+        <span className={`shrink-0 ${warn ? "text-red-400" : ""}`}>{suffix ?? `${pct}%`}</span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-sm border border-zinc-700/80 bg-black/70">
         <div
@@ -120,12 +120,15 @@ export function HUD({ hud, isTouch, onPause }: { hud: Hud; isTouch: boolean; onP
   return (
     <div className="pointer-events-none absolute inset-0 z-20 select-none font-mono text-red-100">
       {/* top-left: score + vitals */}
-      <div className="absolute left-2 top-2 flex flex-col gap-1.5 sm:left-4 sm:top-4 sm:gap-2">
-        <div className="rounded-md border border-red-900/60 bg-black/70 px-3 py-1.5 shadow-[0_0_20px_rgba(120,0,0,0.35)] backdrop-blur-sm">
-          <div className="text-[9px] uppercase tracking-[0.22em] text-red-400 sm:text-[10px]">
+      <div
+        className="absolute left-2 top-2 flex max-w-[46vw] flex-col gap-1.5 sm:left-4 sm:top-4 sm:gap-2"
+        style={{ paddingTop: "env(safe-area-inset-top)", paddingLeft: "env(safe-area-inset-left)" }}
+      >
+        <div className="rounded-md border border-red-900/60 bg-black/70 px-2.5 py-1 shadow-[0_0_20px_rgba(120,0,0,0.35)] backdrop-blur-sm sm:px-3 sm:py-1.5">
+          <div className="truncate text-[9px] uppercase tracking-[0.16em] text-red-400 sm:text-[10px] sm:tracking-[0.22em]">
             Lv {hud.level} · {hud.levelName}
           </div>
-          <div className="text-xl font-bold tabular-nums text-amber-100 drop-shadow-[0_0_6px_rgba(255,180,80,0.5)] sm:text-2xl">
+          <div className="text-lg font-bold tabular-nums text-amber-100 drop-shadow-[0_0_6px_rgba(255,180,80,0.5)] sm:text-2xl">
             {String(hud.score).padStart(6, "0")}
           </div>
         </div>
@@ -155,14 +158,17 @@ export function HUD({ hud, isTouch, onPause }: { hud: Hud; isTouch: boolean; onP
       </div>
 
       {/* top-right: controls + objectives */}
-      <div className="absolute right-2 top-2 flex flex-col items-end gap-1.5 sm:right-4 sm:top-4 sm:gap-2">
-        <div className="flex items-center gap-1.5">
+      <div
+        className="absolute right-2 top-2 flex max-w-[46vw] flex-col items-end gap-1.5 sm:right-4 sm:top-4 sm:gap-2"
+        style={{ paddingTop: "env(safe-area-inset-top)", paddingRight: "env(safe-area-inset-right)" }}
+      >
+        <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5">
           <MuteButton className="pointer-events-auto" />
           <button type="button" onClick={onPause} className={`${chip} pointer-events-auto`} aria-label="Pause">
             PAUSE
           </button>
         </div>
-        <div className="flex w-36 flex-col gap-1 rounded-md border border-red-900/60 bg-black/70 px-3 py-2 backdrop-blur-sm sm:w-44">
+        <div className="flex w-32 max-w-[44vw] flex-col gap-1 rounded-md border border-red-900/60 bg-black/70 px-2.5 py-1.5 backdrop-blur-sm sm:w-44 sm:px-3 sm:py-2">
           <div className="text-right text-base leading-none tracking-widest text-red-500 drop-shadow-[0_0_6px_rgba(255,0,0,0.6)]">
             {"♥".repeat(Math.max(0, hud.lives))}
           </div>
@@ -193,7 +199,7 @@ export function HUD({ hud, isTouch, onPause }: { hud: Hud; isTouch: boolean; onP
       {hud.message && (
         <div
           key={hud.messageId}
-          className="msg-pop absolute left-1/2 top-[24%] w-[92%] -translate-x-1/2 text-center font-horror text-2xl text-red-300 drop-shadow-[0_0_12px_rgba(255,0,0,0.7)] sm:top-[16%] sm:text-4xl"
+          className="msg-pop absolute left-1/2 top-[24%] w-[92%] max-w-2xl -translate-x-1/2 break-words px-2 text-center font-horror text-xl text-red-300 drop-shadow-[0_0_12px_rgba(255,0,0,0.7)] sm:top-[16%] sm:text-4xl"
         >
           {hud.message}
         </div>
@@ -201,7 +207,7 @@ export function HUD({ hud, isTouch, onPause }: { hud: Hud; isTouch: boolean; onP
       {hud.event && (
         <div
           key={`e${hud.eventId}`}
-          className="msg-pop absolute left-1/2 top-[33%] w-[92%] -translate-x-1/2 text-center text-[10px] italic tracking-[0.3em] text-amber-300/80 sm:top-[27%] sm:text-xs"
+          className="msg-pop absolute left-1/2 top-[33%] w-[92%] max-w-xl -translate-x-1/2 break-words px-2 text-center text-[10px] italic tracking-[0.2em] text-amber-300/80 sm:top-[27%] sm:text-xs sm:tracking-[0.3em]"
         >
           {hud.event}
         </div>
@@ -210,8 +216,8 @@ export function HUD({ hud, isTouch, onPause }: { hud: Hud; isTouch: boolean; onP
       {/* interaction prompt */}
       {prompt && (
         <div
-          className={`absolute left-1/2 flex max-w-[88%] -translate-x-1/2 items-center gap-2 rounded-sm border border-amber-700/70 bg-black/85 px-3 py-2 backdrop-blur-sm sm:bottom-10 ${
-            isTouch ? "bottom-64" : "bottom-6"
+          className={`absolute left-1/2 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-sm border border-amber-700/70 bg-black/85 px-3 py-2 backdrop-blur-sm sm:bottom-10 ${
+            isTouch ? "bottom-[calc(14.5rem+env(safe-area-inset-bottom))]" : "bottom-6"
           }`}
         >
           {prompt.hold > 0 ? (
