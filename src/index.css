@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #000;
+  overscroll-behavior: none;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Scrollbars in the game's own palette */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #7f1d1d #0a0505;
+}
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track {
+  background: #0a0505;
+  border-left: 1px solid #2a0d0d;
+}
+*::-webkit-scrollbar-thumb {
+  background: linear-gradient(#7f1d1d, #450a0a);
+  border: 1px solid #1a0606;
+  border-radius: 2px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(#b91c1c, #7f1d1d);
+}
+
+.font-horror {
+  font-family: "Creepster", "Impact", "Georgia", serif;
+  letter-spacing: 0.02em;
+}
+
+.flicker {
+  animation: flicker 4s infinite;
+}
+
+@keyframes flicker {
+  0%, 19%, 21%, 23%, 25%, 54%, 56%, 100% {
+    opacity: 1;
+    text-shadow: 0 0 12px rgba(255, 0, 0, 0.8), 0 0 40px rgba(180, 0, 0, 0.5);
+  }
+  20%, 24%, 55% {
+    opacity: 0.35;
+    text-shadow: none;
+  }
+}
+
+.fog {
+  background:
+    radial-gradient(ellipse at 20% 30%, rgba(120, 0, 0, 0.28), transparent 50%),
+    radial-gradient(ellipse at 80% 70%, rgba(80, 0, 20, 0.25), transparent 55%),
+    radial-gradient(ellipse at 50% 100%, rgba(60, 0, 0, 0.35), transparent 60%);
+  animation: fog 12s ease-in-out infinite alternate;
+}
+
+@keyframes fog {
+  from {
+    transform: translate3d(-3%, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(3%, -2%, 0) scale(1.08);
+  }
+}
+
+.sway {
+  animation: sway 4s ease-in-out infinite;
+  transform-origin: 50% 100%;
+}
+
+@keyframes sway {
+  0%, 100% {
+    transform: rotate(-1.5deg) translateY(0);
+  }
+  50% {
+    transform: rotate(1.5deg) translateY(-6px);
+  }
+}
+
+.msg-pop {
+  animation: msgpop 2.6s ease-out forwards;
+}
+
+@keyframes msgpop {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) scale(0.94);
+  }
+  10% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(-50%) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flicker,
+  .fog,
+  .sway {
+    animation: none;
+  }
+}
