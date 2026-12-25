@@ -57,7 +57,7 @@ jobs:
             echo "::error::libSDL not found under $PORTLIBS/lib"
             exit 1
           fi
-          for tool in make_self_npdrm sfo.py pkg.py; do
+          for tool in make_self_npdrm sfo pkg package_finalize; do
             if ! command -v "$tool" >/dev/null; then
               echo "::error::Required PS3 packaging tool not found: $tool"
               exit 1
