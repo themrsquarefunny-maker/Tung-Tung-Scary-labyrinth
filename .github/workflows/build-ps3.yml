@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "ps3/**"
+      - ".github/workflows/build-ps3.yml"
   workflow_dispatch:
 
 jobs:
@@ -68,9 +69,46 @@ jobs:
         working-directory: ./ps3
         run: make pkg
 
-      - name: Upload PS3 package
+      # ppu_rules creates a debug PKG and a finalized copy. HEN/CFW must use
+      # the finalized .gnpdrm.pkg, not the unfinalized .pkg.
+      - name: Validate PS3 packages
+        working-directory: ./ps3
+        run: |
+          set -euo pipefail
+          test -s HBRW00001.pkg
+          test -s HBRW00001.gnpdrm.pkg
+          pkg -l HBRW00001.pkg > /tmp/ps3-pkg-contents.txt
+          grep -Fq 'EBOOT.BIN' /tmp/ps3-pkg-contents.txt
+          grep -Fq 'PARAM.SFO' /tmp/ps3-pkg-contents.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          for filename, finalized in (
+              ('HBRW00001.pkg', False),
+              ('HBRW00001.gnpdrm.pkg', True),
+          ):
+              data = Path(filename).read_bytes()
+              if data[:4] != b'\x7fPKG':
+                  raise SystemExit(f'{filename}: invalid PS3 PKG magic')
+              revision = data[4:6]
+              expected = b'\x80\x00' if finalized else b'\x00\x00'
+              if revision != expected:
+                  raise SystemExit(
+                      f'{filename}: unexpected revision {revision.hex()}, '
+                      f'expected {expected.hex()}'
+                  )
+              print(f'{filename}: revision={revision.hex()}, size={len(data)}')
+          PY
+
+      - name: Upload finalized PS3 package for HEN/CFW
         uses: actions/upload-artifact@v4
         with:
           name: ps3-pkg
+          path: ps3/HBRW00001.gnpdrm.pkg
+          if-no-files-found: error
+
+      - name: Upload PS3 debug package for debug consoles only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps3-pkg-debug
           path: ps3/HBRW00001.pkg
           if-no-files-found: error
