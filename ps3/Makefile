@@ -39,7 +39,7 @@ CFLAGS = -O2 -Wall -std=gnu99 -mcpu=cell $(MACHDEP) $(INCLUDE)
 LDFLAGS = $(MACHDEP) -Wl,-Map,$(notdir $@).map
 
 # SDL 1.2 supplies the 2D surface; the remaining libraries are PSL1GHT.
-LIBS := -lSDL -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
+LIBS := -lSDL -laudio -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
 LIBDIRS := $(PORTLIBS)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
