@@ -45,7 +45,7 @@ jobs:
       - name: Verify PSL1GHT and SDL
         run: |
           set -euo pipefail
-          ppu-gcc --version | head -n 1
+          ppu-gcc --version
           test -f "$PSL1GHT/ppu_rules"
           if [ ! -f "$PORTLIBS/include/SDL/SDL.h" ] && \
              [ ! -f "$PORTLIBS/include/SDL.h" ]; then
@@ -57,9 +57,12 @@ jobs:
             echo "::error::libSDL not found under $PORTLIBS/lib"
             exit 1
           fi
-          command -v make_self_npdrm
-          command -v sfo.py
-          command -v pkg.py
+          for tool in make_self_npdrm sfo.py pkg.py; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "::error::Required PS3 packaging tool not found: $tool"
+              exit 1
+            fi
+          done
 
       - name: Build PS3 package with PSL1GHT
         working-directory: ./ps3
