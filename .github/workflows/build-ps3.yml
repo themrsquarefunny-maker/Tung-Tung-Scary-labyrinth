@@ -23,7 +23,9 @@ jobs:
             --volume "$WORKSPACE:/workspace" \
             --workdir /workspace/ps3 \
             --env PS3DEV=/usr/local/ps3dev \
-            ps3dev/ps3dev:latest \
+            --env PSL1GHT=/usr/local/ps3dev \
+            --env PORTLIBS=/usr/local/ps3dev/portlibs/ppu \
+            hldtux/ps3dev-sdl2:latest \
             make pkg
 
       - name: Upload PS3 package
