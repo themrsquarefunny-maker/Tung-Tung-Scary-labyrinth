@@ -13,18 +13,60 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # Keep Actions itself on the host; only the PS3 compilation runs in Docker.
-      - name: Build PS3 package in ps3dev container
-        working-directory: ./ps3
-        env:
-          WORKSPACE: ${{ github.workspace }}
+      - name: Install PS3 host build dependencies
         run: |
-          docker run --rm \
-            --volume "$WORKSPACE:/workspace" \
-            --workdir /workspace/ps3 \
-            --env PS3DEV=/usr/local/ps3dev \
-            ps3dev/ps3dev:latest \
-            make pkg
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc make libelf-dev zlib1g-dev libgmp-dev libssl-dev \
+            python3 python3-dev
+
+      - name: Download and verify the PS3 SDK
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/ps3dev-linux-X64.tar.gz"
+          sdk_root="$RUNNER_TEMP/ps3-sdk"
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://github.com/ps3dev/ps3dev/releases/download/nightly-2026-12-18/ps3dev-linux-X64.tar.gz"
+          printf '%s  %s\n' \
+            "3bba4b949e1c01f6bda368faab309045af54799ee971e955f81dc5d0a3faa929" \
+            "$archive" | sha256sum --check -
+          mkdir -p "$sdk_root"
+          tar -xzf "$archive" -C "$sdk_root"
+          sdk="$sdk_root/ps3dev"
+          test -x "$sdk/ppu/bin/ppu-gcc"
+          test -f "$sdk/ppu_rules"
+          {
+            echo "PS3DEV=$sdk"
+            echo "PSL1GHT=$sdk"
+            echo "PORTLIBS=$sdk/portlibs/ppu"
+            echo "PATH=$sdk/bin:$sdk/ppu/bin:$sdk/spu/bin:$PATH"
+          } >> "$GITHUB_ENV"
+
+      - name: Verify PSL1GHT and SDL
+        run: |
+          set -euo pipefail
+          ppu-gcc --version
+          test -f "$PSL1GHT/ppu_rules"
+          if [ ! -f "$PORTLIBS/include/SDL/SDL.h" ] && \
+             [ ! -f "$PORTLIBS/include/SDL.h" ]; then
+            echo "::error::SDL header not found under $PORTLIBS/include"
+            exit 1
+          fi
+          if [ ! -f "$PORTLIBS/lib/libSDL.a" ] && \
+             [ ! -f "$PORTLIBS/lib/libSDL.so" ]; then
+            echo "::error::libSDL not found under $PORTLIBS/lib"
+            exit 1
+          fi
+          for tool in make_self_npdrm sfo pkg package_finalize; do
+            if ! command -v "$tool" >/dev/null; then
+              echo "::error::Required PS3 packaging tool not found: $tool"
+              exit 1
+            fi
+          done
+
+      - name: Build PS3 package with PSL1GHT
+        working-directory: ./ps3
+        run: make pkg
 
       - name: Upload PS3 package
         uses: actions/upload-artifact@v4

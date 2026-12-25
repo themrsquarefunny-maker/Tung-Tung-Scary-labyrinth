@@ -33,12 +33,13 @@ APPID := HBRW00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 PKGFILES :=
 
-# C99, Cell/PPU code generation, and the requested optimization/warning flags.
-CFLAGS = -O2 -Wall -std=c99 -mcpu=cell $(MACHDEP) $(INCLUDE)
+# GNU C99 is required by PSL1GHT's inline-asm syscall headers.
+# Keep Cell/PPU code generation and the requested optimization/warning flags.
+CFLAGS = -O2 -Wall -std=gnu99 -mcpu=cell $(MACHDEP) $(INCLUDE)
 LDFLAGS = $(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-# SDL 1.2 supplies the 2D surface; the remaining libraries are PSL1GHT.
-LIBS := -lSDL -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
+# SDL supplies the 2D surface; the remaining libraries are PSL1GHT.
+LIBS := -lSDL -laudio -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
 LIBDIRS := $(PORTLIBS)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
