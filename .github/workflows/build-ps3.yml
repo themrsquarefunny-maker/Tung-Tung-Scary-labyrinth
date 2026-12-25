@@ -19,6 +19,7 @@ jobs:
         env:
           WORKSPACE: ${{ github.workspace }}
         run: |
+          set +e
           docker run --rm \
             --volume "$WORKSPACE:/workspace" \
             --workdir /workspace/ps3 \
@@ -26,7 +27,20 @@ jobs:
             --env PSL1GHT=/usr/local/ps3dev \
             --env PORTLIBS=/usr/local/ps3dev/portlibs/ppu \
             hldtux/ps3dev-sdl2:latest \
-            make pkg
+            make pkg 2>&1 | tee /tmp/ps3-build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error::PS3 build failed with exit code $status"
+            python3 - <<'PY'
+          from pathlib import Path
+          lines = Path('/tmp/ps3-build.log').read_text(errors='replace').splitlines()[-80:]
+          for line in lines:
+              line = line.replace('%', '%25').replace('\r', '%0D')
+              print(f'::error::{line}')
+          PY
+            exit "$status"
+          fi
 
       - name: Upload PS3 package
         uses: actions/upload-artifact@v4
