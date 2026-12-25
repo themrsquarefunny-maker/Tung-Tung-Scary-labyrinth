@@ -1,0 +1,34 @@
+name: Build PS3 homebrew
+
+on:
+  push:
+    paths:
+      - "ps3/**"
+  workflow_dispatch:
+
+jobs:
+  build-ps3:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Keep Actions itself on the host; only the PS3 compilation runs in Docker.
+      - name: Build PS3 package in ps3dev container
+        working-directory: ./ps3
+        env:
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          docker run --rm \
+            --volume "$WORKSPACE:/workspace" \
+            --workdir /workspace/ps3 \
+            --env PS3DEV=/usr/local/ps3dev \
+            ps3dev/ps3dev:latest \
+            make pkg
+
+      - name: Upload PS3 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps3-pkg
+          path: ps3/HBRW00001.pkg
+          if-no-files-found: error
