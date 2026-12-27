@@ -99,6 +99,196 @@ jobs:
               print(f'{filename}: revision={revision.hex()}, size={len(data)}')
           PY
 
+      # Inspect the debug package in CI and publish its structure as a workflow
+      # annotation so it remains visible even when artifact downloads fail.
+      - name: Inspect PS3 package structure
+        working-directory: ./ps3
+        run: |
+          set -euo pipefail
+          extract_root="$RUNNER_TEMP/ps3-pkg-extract"
+          report="$RUNNER_TEMP/ps3-pkg-structure.json"
+          rm -rf "$extract_root"
+          mkdir -p "$extract_root"
+          (
+            cd "$extract_root"
+            pkg -x "$GITHUB_WORKSPACE/ps3/HBRW00001.pkg" > pkg-extract.log 2>&1
+            pkg -l "$GITHUB_WORKSPACE/ps3/HBRW00001.pkg" > pkg-list.txt
+          )
+          sfo_path="$(find "$extract_root" -type f -name PARAM.SFO -print -quit)"
+          if [ -z "$sfo_path" ]; then
+            echo "::error title=PS3 package inspection::PARAM.SFO was not extracted from HBRW00001.pkg"
+            cat "$extract_root/pkg-extract.log"
+            exit 1
+          fi
+          pkg_root="${sfo_path%/PARAM.SFO}"
+          if [ ! -s "$pkg_root/USRDIR/EBOOT.BIN" ]; then
+            echo "::error title=PS3 package inspection::USRDIR/EBOOT.BIN was not extracted"
+            exit 1
+          fi
+          python3 - "$pkg_root" "$report" <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          report_path = Path(sys.argv[2])
+
+          def be16(data, offset):
+              return int.from_bytes(data[offset:offset + 2], "big")
+
+          def be32(data, offset):
+              return int.from_bytes(data[offset:offset + 4], "big")
+
+          def be64(data, offset):
+              return int.from_bytes(data[offset:offset + 8], "big")
+
+          def le16(data, offset):
+              return int.from_bytes(data[offset:offset + 2], "little")
+
+          def le32(data, offset):
+              return int.from_bytes(data[offset:offset + 4], "little")
+
+          def text(raw):
+              return raw.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def inspect_package(filename):
+              data = Path(filename).read_bytes()
+              if len(data) < 0x80 or data[:4] != b"\x7fPKG":
+                  raise ValueError(f"{filename}: invalid or truncated PKG header")
+              return {
+                  "file": Path(filename).name,
+                  "bytes": len(data),
+                  "sha256": sha256(data),
+                  "magic": data[:4].hex(),
+                  "revision": data[4:6].hex(),
+                  "content_id": text(data[0x30:0x60]),
+                  "declared_package_bytes": be64(data, 0x18),
+                  "data_offset": be64(data, 0x20),
+                  "data_bytes": be64(data, 0x28),
+              }
+
+          def inspect_sfo(data):
+              if len(data) < 20 or data[:4] != b"\0PSF":
+                  raise ValueError("PARAM.SFO: invalid or truncated SFO header")
+              key_table = le32(data, 8)
+              value_table = le32(data, 12)
+              count = le32(data, 16)
+              if count > 256 or 20 + count * 16 > len(data):
+                  raise ValueError("PARAM.SFO: invalid entry table")
+              values = {}
+              for index in range(count):
+                  entry = 20 + index * 16
+                  key_start = key_table + le16(data, entry)
+                  value_start = value_table + le32(data, entry + 12)
+                  value_length = le32(data, entry + 4)
+                  value_type = data[entry + 3]
+                  if key_start >= len(data) or value_start + value_length > len(data):
+                      raise ValueError(f"PARAM.SFO: entry {index} is out of bounds")
+                  key = text(data[key_start:])
+                  raw_value = data[value_start:value_start + value_length]
+                  if value_type == 2:
+                      values[key] = text(raw_value)
+                  elif value_type == 4 and len(raw_value) >= 4:
+                      values[key] = le32(raw_value, 0)
+                  else:
+                      values[key] = raw_value.hex()
+              return values
+
+          def inspect_eboot(data):
+              result = {
+                  "bytes": len(data),
+                  "sha256": sha256(data),
+                  "magic": data[:4].hex() if len(data) >= 4 else "",
+                  "valid_sce_header": False,
+              }
+              if len(data) < 0x68 or data[:4] != b"SCE\0":
+                  return result
+              result.update({
+                  "valid_sce_header": True,
+                  "header_version": be32(data, 4),
+                  "flags": f"0x{be16(data, 8):04x}",
+                  "header_type": be16(data, 10),
+                  "app_info_offset": be64(data, 40),
+                  "digest_offset": be64(data, 88),
+              })
+              app_offset = be64(data, 40)
+              if app_offset + 24 <= len(data):
+                  result.update({
+                      "auth_id": f"0x{be64(data, app_offset):016x}",
+                      "app_type": be32(data, app_offset + 12),
+                      "app_version": f"0x{be64(data, app_offset + 16):016x}",
+                  })
+              digest_offset = be64(data, 88)
+              blocks = []
+              for _ in range(8):
+                  if digest_offset + 16 > len(data):
+                      break
+                  block_type = be32(data, digest_offset)
+                  block_size = be32(data, digest_offset + 4)
+                  next_block = be64(data, digest_offset + 8)
+                  blocks.append({
+                      "offset": digest_offset,
+                      "type": block_type,
+                      "size": block_size,
+                      "next": next_block,
+                  })
+                  if block_type == 3 and block_size >= 0x90 and digest_offset + block_size <= len(data):
+                      npd = data[digest_offset + 16:digest_offset + block_size]
+                      result["npdrm"] = {
+                          "magic": npd[:4].hex(),
+                          "drm_type": be32(npd, 8),
+                          "content_id": text(npd[16:64]),
+                          "file_sha1_prefix": npd[64:80].hex(),
+                      }
+                  if next_block != 1 or block_size == 0:
+                      break
+                  digest_offset += block_size
+              result["digest_blocks"] = blocks
+              return result
+
+          packages = [inspect_package(name) for name in ("HBRW00001.pkg", "HBRW00001.gnpdrm.pkg")]
+          sfo = inspect_sfo((root / "PARAM.SFO").read_bytes())
+          eboot = inspect_eboot((root / "USRDIR" / "EBOOT.BIN").read_bytes())
+          files = [
+              {
+                  "path": str(path.relative_to(root)),
+                  "bytes": path.stat().st_size,
+                  "sha256": sha256(path.read_bytes()),
+              }
+              for path in sorted(root.rglob("*")) if path.is_file()
+          ]
+          report = {
+              "packages": packages,
+              "debug_extracted_files": files,
+              "param_sfo": sfo,
+              "eboot": eboot,
+          }
+          report_path.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n")
+          print(json.dumps(report, indent=2, ensure_ascii=True))
+
+          summary = {
+              "packages": packages,
+              "files": files,
+              "sfo": {key: sfo.get(key) for key in (
+                  "TITLE", "TITLE_ID", "CATEGORY", "BOOTABLE", "PS3_SYSTEM_VER"
+              )},
+              "eboot": eboot,
+          }
+          message = json.dumps(summary, ensure_ascii=True, separators=(",", ":"))
+          message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::notice title=PS3 package structure::{message}")
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary_file:
+                  summary_file.write("### PS3 package structure\n```json\n")
+                  summary_file.write(json.dumps(report, indent=2, ensure_ascii=True))
+                  summary_file.write("\n```\n")
+          PY
+
       - name: Upload finalized PS3 package for HEN/CFW
         uses: actions/upload-artifact@v4
         with:
