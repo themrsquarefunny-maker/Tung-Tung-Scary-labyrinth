@@ -1,15 +1,15 @@
 /*
- * PS3 DualShock 3 input prototype for PSL1GHT + SDL 1.2 (2D).
+ * Tung Tung Scary - PS3 labyrinth.
  *
- * The Android application is deliberately not involved in this file. All
- * controller state and drawing state is static; no heap allocation is needed
- * by the frame loop. The left stick/D-pad move the main object, the right
- * stick moves the target, and the buttons change visible object properties.
+ * PSL1GHT + SDL 1.2 presentation and DualShock 3 input only. The playable
+ * rules live in game.c so they can be tested independently on the host.
  */
 
 #define SDL_MAIN_HANDLED
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <SDL.h>
@@ -18,33 +18,21 @@
 #include <sys/process.h>
 #include <sysutil/sysutil.h>
 
+#include "game.h"
+
 #define SCREEN_WIDTH 1280
 #define SCREEN_HEIGHT 720
-
-#define PLAYFIELD_X 32
-#define PLAYFIELD_Y 120
-#define PLAYFIELD_W 780
-#define PLAYFIELD_H 285
-
-#define SIDE_X 836
-#define SIDE_Y 120
-#define SIDE_W 412
-#define SIDE_H 285
-
-#define GRID_X 32
-#define GRID_Y 425
-#define GRID_CELL_W 160
-#define GRID_CELL_H 38
-#define GRID_GAP_X 16
-#define GRID_GAP_Y 12
-#define GRID_COLUMNS 7
-
+#define VIEW_X 24
+#define VIEW_Y 104
+#define VIEW_W 944
+#define VIEW_H 584
+#define SIDE_X 988
+#define SIDE_Y 104
+#define SIDE_W 268
+#define SIDE_H 584
 #define ANALOG_CENTER 128
 #define ANALOG_DEADZONE 15
-#define OBJECT_BASE_SIZE 24
-#define TARGET_SIZE 20
 
-/* Digital input bits are kept separate from the PSL1GHT bitfield names. */
 #define INPUT_UP       (1U << 0)
 #define INPUT_DOWN     (1U << 1)
 #define INPUT_LEFT     (1U << 2)
@@ -62,7 +50,6 @@
 #define INPUT_START    (1U << 14)
 #define INPUT_SELECT   (1U << 15)
 
-/* Required process parameters for a PSL1GHT PPU executable. */
 SYS_PROCESS_PARAM(1001, 0x100000);
 
 typedef struct {
@@ -71,39 +58,57 @@ typedef struct {
     unsigned int ana_l_v;
     unsigned int ana_r_h;
     unsigned int ana_r_v;
-} InputState;
-
-typedef struct {
-    int x;
-    int y;
-    int target_x;
-    int target_y;
-    int size_index;
-    int color_index;
-    int shade;
-    int speed;
-    int paused;
-    int show_target;
-    int jump_ticks;
-    int was_touching;
-    int pad_ready;
-    int pad_connected;
+    int connected;
     unsigned int previous_buttons;
-    InputState input;
-    const char *last_action;
-    char scratch[32];
-} AppState;
+} PadState;
 
 typedef struct {
-    unsigned int mask;
-    const char *label;
-} ButtonIndicator;
+    int tile;
+    int ox;
+    int oy;
+    int w;
+    int h;
+} GameView;
 
-/* PSL1GHT buffers are reused on every frame, just like the application state. */
+typedef struct {
+    char code;
+    unsigned char rows[5];
+} FontGlyph;
+
+static const FontGlyph font_glyphs[] = {
+    {' ', {0, 0, 0, 0, 0}},
+    {'A', {2, 5, 7, 5, 5}}, {'B', {6, 5, 6, 5, 6}},
+    {'C', {3, 4, 4, 4, 3}}, {'D', {6, 5, 5, 5, 6}},
+    {'E', {7, 4, 6, 4, 7}}, {'F', {7, 4, 6, 4, 4}},
+    {'G', {3, 4, 5, 5, 3}}, {'H', {5, 5, 7, 5, 5}},
+    {'I', {7, 2, 2, 2, 7}}, {'J', {1, 1, 1, 5, 2}},
+    {'K', {5, 5, 6, 5, 5}}, {'L', {4, 4, 4, 4, 7}},
+    {'M', {5, 7, 7, 5, 5}}, {'N', {6, 5, 5, 5, 5}},
+    {'O', {2, 5, 5, 5, 2}}, {'P', {6, 5, 6, 4, 4}},
+    {'Q', {2, 5, 5, 7, 3}}, {'R', {6, 5, 6, 5, 5}},
+    {'S', {3, 4, 2, 1, 6}}, {'T', {7, 2, 2, 2, 2}},
+    {'U', {5, 5, 5, 5, 7}}, {'V', {5, 5, 5, 5, 2}},
+    {'W', {5, 5, 7, 7, 5}}, {'X', {5, 5, 2, 5, 5}},
+    {'Y', {5, 5, 2, 2, 2}}, {'Z', {7, 1, 2, 4, 7}},
+    {'0', {7, 5, 5, 5, 7}}, {'1', {2, 6, 2, 2, 7}},
+    {'2', {6, 1, 2, 4, 7}}, {'3', {6, 1, 2, 1, 6}},
+    {'4', {5, 5, 7, 1, 1}}, {'5', {7, 4, 6, 1, 6}},
+    {'6', {3, 4, 7, 5, 7}}, {'7', {7, 1, 2, 2, 2}},
+    {'8', {7, 5, 7, 5, 7}}, {'9', {7, 5, 7, 1, 6}},
+    {':', {0, 2, 0, 2, 0}}, {'/', {1, 1, 2, 4, 4}},
+    {'+', {0, 2, 7, 2, 0}}, {'-', {0, 0, 7, 0, 0}},
+    {'.', {0, 0, 0, 0, 2}}, {'?', {6, 1, 2, 0, 2}},
+    {'%', {5, 1, 2, 4, 5}}, {'!', {2, 2, 2, 0, 2}},
+    {',', {0, 0, 0, 2, 4}}, {'>', {4, 2, 1, 2, 4}},
+    {'<', {1, 2, 4, 2, 1}}, {'[', {3, 2, 2, 2, 3}},
+    {']', {6, 2, 2, 2, 6}}, {'*', {0, 5, 2, 5, 0}}
+};
+
 static padInfo padinfo;
 static padData paddata;
 static SDL_Event sdl_event;
-static AppState app;
+static PadState pad;
+static GameState game;
 static int pad_initialized = 0;
 static volatile int running = 1;
 
@@ -115,100 +120,25 @@ static Uint32 color_text;
 static Uint32 color_muted;
 static Uint32 color_active;
 static Uint32 color_warning;
-static Uint32 color_target;
-static Uint32 object_colors[4][4];
-
-/* A small 3x5 font keeps the prototype self-contained (no font asset or TTF). */
-typedef struct {
-    char code;
-    unsigned char rows[5];
-} FontGlyph;
-
-static const FontGlyph font_glyphs[] = {
-    {' ', {0, 0, 0, 0, 0}},
-    {'A', {2, 5, 7, 5, 5}},
-    {'B', {6, 5, 6, 5, 6}},
-    {'C', {3, 4, 4, 4, 3}},
-    {'D', {6, 5, 5, 5, 6}},
-    {'E', {7, 4, 6, 4, 7}},
-    {'F', {7, 4, 6, 4, 4}},
-    {'G', {3, 4, 5, 5, 3}},
-    {'H', {5, 5, 7, 5, 5}},
-    {'I', {7, 2, 2, 2, 7}},
-    {'J', {1, 1, 1, 5, 2}},
-    {'K', {5, 5, 6, 5, 5}},
-    {'L', {4, 4, 4, 4, 7}},
-    {'M', {5, 7, 7, 5, 5}},
-    {'N', {6, 5, 5, 5, 5}},
-    {'O', {2, 5, 5, 5, 2}},
-    {'P', {6, 5, 6, 4, 4}},
-    {'Q', {2, 5, 5, 7, 3}},
-    {'R', {6, 5, 6, 5, 5}},
-    {'S', {3, 4, 2, 1, 6}},
-    {'T', {7, 2, 2, 2, 2}},
-    {'U', {5, 5, 5, 5, 7}},
-    {'V', {5, 5, 5, 5, 2}},
-    {'W', {5, 5, 7, 7, 5}},
-    {'X', {5, 5, 2, 5, 5}},
-    {'Y', {5, 5, 2, 2, 2}},
-    {'Z', {7, 1, 2, 4, 7}},
-    {'0', {7, 5, 5, 5, 7}},
-    {'1', {2, 6, 2, 2, 7}},
-    {'2', {6, 1, 2, 4, 7}},
-    {'3', {6, 1, 2, 1, 6}},
-    {'4', {5, 5, 7, 1, 1}},
-    {'5', {7, 4, 6, 1, 6}},
-    {'6', {3, 4, 7, 5, 7}},
-    {'7', {7, 1, 2, 2, 2}},
-    {'8', {7, 5, 7, 5, 7}},
-    {'9', {7, 5, 7, 1, 6}},
-    {':', {0, 2, 0, 2, 0}},
-    {'/', {1, 1, 2, 4, 4}},
-    {'+', {0, 2, 7, 2, 0}},
-    {'-', {0, 0, 7, 0, 0}},
-    {'.', {0, 0, 0, 0, 2}},
-    {'?', {6, 1, 2, 0, 2}}
-};
-
-static const ButtonIndicator button_indicators[] = {
-    {INPUT_UP, "UP"},
-    {INPUT_DOWN, "DOWN"},
-    {INPUT_LEFT, "LEFT"},
-    {INPUT_RIGHT, "RIGHT"},
-    {INPUT_CROSS, "CROSS"},
-    {INPUT_CIRCLE, "CIRCLE"},
-    {INPUT_SQUARE, "SQUARE"},
-    {INPUT_TRIANGLE, "TRIANGLE"},
-    {INPUT_L1, "L1"},
-    {INPUT_R1, "R1"},
-    {INPUT_L2, "L2"},
-    {INPUT_R2, "R2"},
-    {INPUT_L3, "L3"},
-    {INPUT_R3, "R3"},
-    {INPUT_START, "START"},
-    {INPUT_SELECT, "SELECT"}
-};
+static Uint32 color_safe;
+static Uint32 color_floor;
+static Uint32 color_wall;
+static Uint32 color_player;
 
 static const unsigned char *glyph_rows(char code)
 {
     unsigned int i;
-
-    if (code >= 'a' && code <= 'z') {
-        code = (char)(code - 'a' + 'A');
-    }
+    if (code >= 'a' && code <= 'z') code = (char)(code - 'a' + 'A');
     for (i = 0; i < sizeof(font_glyphs) / sizeof(font_glyphs[0]); ++i) {
-        if (font_glyphs[i].code == code) {
-            return font_glyphs[i].rows;
-        }
+        if (font_glyphs[i].code == code) return font_glyphs[i].rows;
     }
     return font_glyphs[0].rows;
 }
 
-static void draw_rect(SDL_Surface *surface, int x, int y, int w, int h,
-                      Uint32 color)
+static void draw_rect(SDL_Surface *surface, int x, int y, int w, int h, Uint32 color)
 {
     SDL_Rect rect;
-
+    if (w <= 0 || h <= 0) return;
     rect.x = (Sint16)x;
     rect.y = (Sint16)y;
     rect.w = (Uint16)w;
@@ -216,8 +146,7 @@ static void draw_rect(SDL_Surface *surface, int x, int y, int w, int h,
     (void)SDL_FillRect(surface, &rect, color);
 }
 
-static void draw_outline(SDL_Surface *surface, int x, int y, int w, int h,
-                         Uint32 color)
+static void draw_outline(SDL_Surface *surface, int x, int y, int w, int h, Uint32 color)
 {
     draw_rect(surface, x, y, w, 2, color);
     draw_rect(surface, x, y + h - 2, w, 2, color);
@@ -225,28 +154,23 @@ static void draw_outline(SDL_Surface *surface, int x, int y, int w, int h,
     draw_rect(surface, x + w - 2, y, 2, h, color);
 }
 
-static void draw_char(SDL_Surface *surface, int x, int y, char code,
-                      int scale, Uint32 color)
+static void draw_char(SDL_Surface *surface, int x, int y, char code, int scale, Uint32 color)
 {
     const unsigned char *rows = glyph_rows(code);
     int row;
     int column;
-
     for (row = 0; row < 5; ++row) {
         for (column = 0; column < 3; ++column) {
             if ((rows[row] & (1U << (2 - column))) != 0U) {
-                draw_rect(surface, x + column * scale, y + row * scale,
-                          scale, scale, color);
+                draw_rect(surface, x + column * scale, y + row * scale, scale, scale, color);
             }
         }
     }
 }
 
-static void draw_text(SDL_Surface *surface, int x, int y, const char *text,
-                      int scale, Uint32 color)
+static void draw_text(SDL_Surface *surface, int x, int y, const char *text, int scale, Uint32 color)
 {
     int offset = 0;
-
     while (*text != '\0') {
         draw_char(surface, x + offset, y, *text, scale, color);
         offset += 4 * scale;
@@ -257,545 +181,492 @@ static void draw_text(SDL_Surface *surface, int x, int y, const char *text,
 static int text_width(const char *text, int scale)
 {
     int length = 0;
+    while (text[length] != '\0') ++length;
+    return length == 0 ? 0 : length * 4 * scale - scale;
+}
 
-    while (text[length] != '\0') {
-        ++length;
+static void draw_wrapped(SDL_Surface *surface, int x, int y, int width,
+                         const char *text, int scale, Uint32 color)
+{
+    char line[128];
+    int line_length = 0;
+    int max_chars = width / (4 * scale);
+    int row = 0;
+    const char *p = text;
+    if (max_chars < 1) max_chars = 1;
+    while (*p != '\0') {
+        if (*p == ' ' && line_length >= max_chars) {
+            line[line_length] = '\0';
+            draw_text(surface, x, y + row * 6 * scale, line, scale, color);
+            ++row;
+            line_length = 0;
+            ++p;
+            continue;
+        }
+        if (line_length >= max_chars - 1) {
+            line[line_length++] = '-';
+            line[line_length] = '\0';
+            draw_text(surface, x, y + row * 6 * scale, line, scale, color);
+            ++row;
+            line_length = 0;
+            continue;
+        }
+        line[line_length++] = *p++;
     }
-    if (length == 0) {
-        return 0;
+    line[line_length] = '\0';
+    if (line_length > 0) draw_text(surface, x, y + row * 6 * scale, line, scale, color);
+}
+
+static void draw_centered(SDL_Surface *surface, int x, int y, int w,
+                          const char *text, int scale, Uint32 color)
+{
+    draw_text(surface, x + (w - text_width(text, scale)) / 2, y, text, scale, color);
+}
+
+static void draw_line(SDL_Surface *surface, int x0, int y0, int x1, int y1, Uint32 color)
+{
+    int dx = abs(x1 - x0);
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0);
+    int sy = y0 < y1 ? 1 : -1;
+    int error = dx + dy;
+    for (;;) {
+        int e2;
+        draw_rect(surface, x0, y0, 1, 1, color);
+        if (x0 == x1 && y0 == y1) break;
+        e2 = 2 * error;
+        if (e2 >= dy) { error += dy; x0 += sx; }
+        if (e2 <= dx) { error += dx; y0 += sy; }
     }
-    return length * 4 * scale - scale;
 }
 
-static void draw_text_centered(SDL_Surface *surface, int x, int y, int w,
-                               int h, const char *text, int scale,
-                               Uint32 color)
+static void draw_circle(SDL_Surface *surface, int cx, int cy, int radius, Uint32 color)
 {
-    int text_w = text_width(text, scale);
-    int text_h = 5 * scale;
-
-    draw_text(surface, x + (w - text_w) / 2, y + (h - text_h) / 2,
-              text, scale, color);
-}
-
-/* Format small non-negative integers without snprintf or a heap buffer. */
-static void format_uint(unsigned int value, char *out)
-{
-    char reversed[10];
-    unsigned int count = 0;
-    unsigned int i = 0;
-
-    do {
-        reversed[count++] = (char)('0' + (value % 10U));
-        value /= 10U;
-    } while (value != 0U && count < sizeof(reversed));
-
-    while (count > 0U) {
-        out[i++] = reversed[--count];
+    int y;
+    for (y = -radius; y <= radius; ++y) {
+        int x = (int)sqrtf((float)(radius * radius - y * y));
+        draw_rect(surface, cx - x, cy + y, x * 2 + 1, 1, color);
     }
-    out[i] = '\0';
-}
-
-static int clamp_int(int value, int minimum, int maximum)
-{
-    if (value < minimum) {
-        return minimum;
-    }
-    if (value > maximum) {
-        return maximum;
-    }
-    return value;
-}
-
-static int object_size(const AppState *state)
-{
-    return OBJECT_BASE_SIZE + state->size_index * 12;
-}
-
-static void clamp_object_position(AppState *state)
-{
-    int size = object_size(state);
-    int minimum_x = PLAYFIELD_X + 4;
-    int minimum_y = PLAYFIELD_Y + 4;
-    int maximum_x = PLAYFIELD_X + PLAYFIELD_W - size - 4;
-    int maximum_y = PLAYFIELD_Y + PLAYFIELD_H - size - 4;
-
-    state->x = clamp_int(state->x, minimum_x, maximum_x);
-    state->y = clamp_int(state->y, minimum_y, maximum_y);
-}
-
-static void reset_object(AppState *state)
-{
-    int size = object_size(state);
-
-    state->x = PLAYFIELD_X + (PLAYFIELD_W - size) / 2;
-    state->y = PLAYFIELD_Y + (PLAYFIELD_H - size) / 2;
-    state->jump_ticks = 0;
-}
-
-static void reset_target(AppState *state)
-{
-    state->target_x = PLAYFIELD_X + PLAYFIELD_W / 2 - TARGET_SIZE / 2 + 170;
-    state->target_y = PLAYFIELD_Y + PLAYFIELD_H / 2 - TARGET_SIZE / 2;
-    state->target_x = clamp_int(state->target_x, PLAYFIELD_X + 4,
-                                PLAYFIELD_X + PLAYFIELD_W - TARGET_SIZE - 4);
-    state->target_y = clamp_int(state->target_y, PLAYFIELD_Y + 4,
-                                PLAYFIELD_Y + PLAYFIELD_H - TARGET_SIZE - 4);
 }
 
 static void init_colors(SDL_Surface *screen)
 {
-    static const unsigned char base_colors[4][3] = {
-        {240, 80, 80},
-        {80, 200, 255},
-        {240, 200, 80},
-        {180, 100, 240}
-    };
-    int color;
-    int shade;
-
-    color_background = SDL_MapRGB(screen->format, 8, 12, 24);
-    color_panel = SDL_MapRGB(screen->format, 24, 34, 52);
-    color_grid = SDL_MapRGB(screen->format, 38, 52, 72);
-    color_border = SDL_MapRGB(screen->format, 60, 80, 105);
-    color_text = SDL_MapRGB(screen->format, 235, 240, 248);
-    color_muted = SDL_MapRGB(screen->format, 130, 150, 170);
-    color_active = SDL_MapRGB(screen->format, 240, 180, 40);
-    color_warning = SDL_MapRGB(screen->format, 240, 90, 90);
-    color_target = SDL_MapRGB(screen->format, 80, 240, 160);
-
-    /* Four hues times four brightness levels, prepared before the loop. */
-    for (color = 0; color < 4; ++color) {
-        for (shade = 0; shade < 4; ++shade) {
-            unsigned int factor = 64U + (unsigned int)shade * 64U;
-            unsigned int red = (unsigned int)base_colors[color][0] * factor / 255U;
-            unsigned int green = (unsigned int)base_colors[color][1] * factor / 255U;
-            unsigned int blue = (unsigned int)base_colors[color][2] * factor / 255U;
-
-            if (red > 255U) red = 255U;
-            if (green > 255U) green = 255U;
-            if (blue > 255U) blue = 255U;
-            object_colors[color][shade] = SDL_MapRGB(screen->format,
-                                                     (Uint8)red, (Uint8)green,
-                                                     (Uint8)blue);
-        }
-    }
+    color_background = SDL_MapRGB(screen->format, 5, 6, 10);
+    color_panel = SDL_MapRGB(screen->format, 17, 18, 25);
+    color_grid = SDL_MapRGB(screen->format, 30, 32, 40);
+    color_border = SDL_MapRGB(screen->format, 91, 40, 52);
+    color_text = SDL_MapRGB(screen->format, 235, 225, 205);
+    color_muted = SDL_MapRGB(screen->format, 135, 125, 120);
+    color_active = SDL_MapRGB(screen->format, 240, 174, 60);
+    color_warning = SDL_MapRGB(screen->format, 235, 70, 62);
+    color_safe = SDL_MapRGB(screen->format, 80, 210, 140);
+    color_floor = SDL_MapRGB(screen->format, 30, 26, 25);
+    color_wall = SDL_MapRGB(screen->format, 60, 30, 30);
+    color_player = SDL_MapRGB(screen->format, 245, 235, 190);
 }
 
-static void clear_input(InputState *input)
+static void clear_input(PadState *state)
 {
-    input->buttons = 0U;
-    input->ana_l_h = ANALOG_CENTER;
-    input->ana_l_v = ANALOG_CENTER;
-    input->ana_r_h = ANALOG_CENTER;
-    input->ana_r_v = ANALOG_CENTER;
-}
-
-static void init_app(AppState *state, SDL_Surface *screen)
-{
-    memset(state, 0, sizeof(*state));
-    init_colors(screen);
-    clear_input(&state->input);
-    state->speed = 1;
-    state->shade = 2;
-    state->show_target = 1;
-    state->last_action = "READY: PRESS A CONTROL";
-    reset_object(state);
-    reset_target(state);
-}
-
-static void controller_disconnected(AppState *state)
-{
-    state->pad_connected = 0;
-    clear_input(&state->input);
+    state->buttons = 0U;
+    state->ana_l_h = ANALOG_CENTER;
+    state->ana_l_v = ANALOG_CENTER;
+    state->ana_r_h = ANALOG_CENTER;
+    state->ana_r_v = ANALOG_CENTER;
     state->previous_buttons = 0U;
 }
 
-/*
- * Read port 0 only after checking its status. PSL1GHT zero-fills padData when
- * there is no new input, so a zero-length packet deliberately retains the
- * previous state instead of making a held button appear released.
- */
-static void read_controller(AppState *state)
+static void controller_disconnected(PadState *state)
 {
-    if (!pad_initialized) {
-        controller_disconnected(state);
-        return;
-    }
-    if (ioPadGetInfo(&padinfo) != PAD_OK) {
-        controller_disconnected(state);
-        return;
-    }
-    if (padinfo.status[0] == 0) {
-        controller_disconnected(state);
-        return;
-    }
+    state->connected = 0;
+    clear_input(state);
+}
 
-    state->pad_connected = 1;
+/* Keep the prototype's packet handling: an empty packet is not a release. */
+static void read_controller(PadState *state)
+{
+    if (!pad_initialized || ioPadGetInfo(&padinfo) != PAD_OK || padinfo.status[0] == 0) {
+        controller_disconnected(state);
+        return;
+    }
     if (ioPadGetData(0, &paddata) != PAD_OK) {
         controller_disconnected(state);
         return;
     }
-    if (paddata.len <= 0) {
-        return;
-    }
+    if (paddata.len <= 0) return;
 
-    state->input.buttons = 0U;
-    if (paddata.BTN_UP) state->input.buttons |= INPUT_UP;
-    if (paddata.BTN_DOWN) state->input.buttons |= INPUT_DOWN;
-    if (paddata.BTN_LEFT) state->input.buttons |= INPUT_LEFT;
-    if (paddata.BTN_RIGHT) state->input.buttons |= INPUT_RIGHT;
-    if (paddata.BTN_CROSS) state->input.buttons |= INPUT_CROSS;
-    if (paddata.BTN_CIRCLE) state->input.buttons |= INPUT_CIRCLE;
-    if (paddata.BTN_SQUARE) state->input.buttons |= INPUT_SQUARE;
-    if (paddata.BTN_TRIANGLE) state->input.buttons |= INPUT_TRIANGLE;
-    if (paddata.BTN_L1) state->input.buttons |= INPUT_L1;
-    if (paddata.BTN_R1) state->input.buttons |= INPUT_R1;
-    if (paddata.BTN_L2) state->input.buttons |= INPUT_L2;
-    if (paddata.BTN_R2) state->input.buttons |= INPUT_R2;
-    if (paddata.BTN_L3) state->input.buttons |= INPUT_L3;
-    if (paddata.BTN_R3) state->input.buttons |= INPUT_R3;
-    if (paddata.BTN_START) state->input.buttons |= INPUT_START;
-    if (paddata.BTN_SELECT) state->input.buttons |= INPUT_SELECT;
-
-    state->input.ana_l_h = (unsigned int)paddata.ANA_L_H;
-    state->input.ana_l_v = (unsigned int)paddata.ANA_L_V;
-    state->input.ana_r_h = (unsigned int)paddata.ANA_R_H;
-    state->input.ana_r_v = (unsigned int)paddata.ANA_R_V;
+    state->connected = 1;
+    state->buttons = 0U;
+    if (paddata.BTN_UP) state->buttons |= INPUT_UP;
+    if (paddata.BTN_DOWN) state->buttons |= INPUT_DOWN;
+    if (paddata.BTN_LEFT) state->buttons |= INPUT_LEFT;
+    if (paddata.BTN_RIGHT) state->buttons |= INPUT_RIGHT;
+    if (paddata.BTN_CROSS) state->buttons |= INPUT_CROSS;
+    if (paddata.BTN_CIRCLE) state->buttons |= INPUT_CIRCLE;
+    if (paddata.BTN_SQUARE) state->buttons |= INPUT_SQUARE;
+    if (paddata.BTN_TRIANGLE) state->buttons |= INPUT_TRIANGLE;
+    if (paddata.BTN_L1) state->buttons |= INPUT_L1;
+    if (paddata.BTN_R1) state->buttons |= INPUT_R1;
+    if (paddata.BTN_L2) state->buttons |= INPUT_L2;
+    if (paddata.BTN_R2) state->buttons |= INPUT_R2;
+    if (paddata.BTN_L3) state->buttons |= INPUT_L3;
+    if (paddata.BTN_R3) state->buttons |= INPUT_R3;
+    if (paddata.BTN_START) state->buttons |= INPUT_START;
+    if (paddata.BTN_SELECT) state->buttons |= INPUT_SELECT;
+    state->ana_l_h = (unsigned int)paddata.ANA_L_H;
+    state->ana_l_v = (unsigned int)paddata.ANA_L_V;
+    state->ana_r_h = (unsigned int)paddata.ANA_R_H;
+    state->ana_r_v = (unsigned int)paddata.ANA_R_V;
 }
 
-/* Convert a raw stick value to -100..100 with a +/-15 center deadzone. */
-static int analog_axis(unsigned int raw)
+static float analog_axis(unsigned int raw)
 {
     int delta = (int)(raw & 0xffU) - ANALOG_CENTER;
-
-    if (delta > ANALOG_DEADZONE) {
-        return 1 + (((delta - ANALOG_DEADZONE - 1) * 99) /
-                    (127 - ANALOG_DEADZONE - 1));
-    }
-    if (delta < -ANALOG_DEADZONE) {
-        return -1 - (((-delta - ANALOG_DEADZONE - 1) * 99) /
-                     (128 - ANALOG_DEADZONE - 1));
-    }
-    return 0;
+    if (delta > ANALOG_DEADZONE) return (float)(delta - ANALOG_DEADZONE) / 112.0f;
+    if (delta < -ANALOG_DEADZONE) return (float)(delta + ANALOG_DEADZONE) / 113.0f;
+    return 0.0f;
 }
 
-static int analog_step(unsigned int raw, int speed)
+static void make_game_input(GameInput *input)
 {
-    int axis = analog_axis(raw);
-    int step;
-
-    if (axis == 0) {
-        return 0;
-    }
-    step = (axis * speed) / 100;
-    if (step == 0) {
-        step = (axis > 0 ? 1 : -1) * speed;
-    }
-    return step;
+    unsigned int pressed = pad.buttons & ~pad.previous_buttons;
+    float lx = analog_axis(pad.ana_l_h);
+    float ly = analog_axis(pad.ana_l_v);
+    float rx = analog_axis(pad.ana_r_h);
+    float ry = analog_axis(pad.ana_r_v);
+    memset(input, 0, sizeof(*input));
+    if (pad.buttons & INPUT_LEFT) lx -= 1.0f;
+    if (pad.buttons & INPUT_RIGHT) lx += 1.0f;
+    if (pad.buttons & INPUT_UP) ly -= 1.0f;
+    if (pad.buttons & INPUT_DOWN) ly += 1.0f;
+    input->move_x = lx < -1.0f ? -1.0f : lx > 1.0f ? 1.0f : lx;
+    input->move_y = ly < -1.0f ? -1.0f : ly > 1.0f ? 1.0f : ly;
+    input->aim_x = rx;
+    input->aim_y = ry;
+    input->sprint = (pad.buttons & (INPUT_L1 | INPUT_R1)) != 0U;
+    input->crouch_held = (pad.buttons & INPUT_L2) != 0U;
+    input->interact_held = (pad.buttons & INPUT_CROSS) != 0U;
+    input->interact_pressed = (pressed & INPUT_CROSS) != 0U;
+    input->light_pressed = (pressed & INPUT_TRIANGLE) != 0U;
+    input->map_pressed = (pressed & INPUT_SELECT) != 0U;
+    input->pause_pressed = (pressed & (INPUT_START | INPUT_R3)) != 0U;
+    pad.previous_buttons = pad.buttons;
 }
 
-static void handle_actions(AppState *state)
+static GameView make_view(const GameState *state)
 {
-    unsigned int pressed = state->input.buttons & ~state->previous_buttons;
-
-    /* Pause controls remain responsive while the game is paused. */
-    if ((pressed & INPUT_START) != 0U) {
-        state->paused = !state->paused;
-        state->last_action = state->paused ? "START: PAUSED" : "START: RESUMED";
-    } else if ((pressed & INPUT_R3) != 0U) {
-        state->paused = !state->paused;
-        state->last_action = state->paused ? "R3: PAUSED" : "R3: RESUMED";
-    }
-
-    if ((pressed & INPUT_L3) != 0U) {
-        state->show_target = !state->show_target;
-        state->last_action = state->show_target ? "L3: TARGET SHOWN" :
-                                                  "L3: TARGET HIDDEN";
-    }
-    if ((pressed & INPUT_SELECT) != 0U) {
-        reset_target(state);
-        state->last_action = "SELECT: TARGET RESET";
-    }
-
-    if (!state->paused) {
-        if ((pressed & INPUT_CROSS) != 0U) {
-            state->jump_ticks = 12;
-            state->last_action = "CROSS: JUMP";
-        }
-        if ((pressed & INPUT_CIRCLE) != 0U) {
-            reset_object(state);
-            state->last_action = "CIRCLE: RESET";
-        }
-        if ((pressed & INPUT_SQUARE) != 0U) {
-            state->size_index = (state->size_index + 1) % 3;
-            clamp_object_position(state);
-            state->last_action = "SQUARE: SIZE";
-        }
-        if ((pressed & INPUT_TRIANGLE) != 0U) {
-            state->color_index = (state->color_index + 1) % 4;
-            state->last_action = "TRIANGLE: COLOR";
-        }
-        if ((pressed & INPUT_L1) != 0U && state->speed > 1) {
-            --state->speed;
-            state->last_action = "L1: SLOWER";
-        }
-        if ((pressed & INPUT_R1) != 0U && state->speed < 4) {
-            ++state->speed;
-            state->last_action = "R1: FASTER";
-        }
-        if ((pressed & INPUT_L2) != 0U && state->shade > 0) {
-            --state->shade;
-            state->last_action = "L2: DARKER";
-        }
-        if ((pressed & INPUT_R2) != 0U && state->shade < 3) {
-            ++state->shade;
-            state->last_action = "R2: BRIGHTER";
-        }
-    }
-
-    state->previous_buttons = state->input.buttons;
+    GameView view;
+    int tile_w = VIEW_W / state->maze.cols;
+    int tile_h = VIEW_H / state->maze.rows;
+    view.tile = tile_w < tile_h ? tile_w : tile_h;
+    if (view.tile > 34) view.tile = 34;
+    if (view.tile < 8) view.tile = 8;
+    view.w = view.tile * state->maze.cols;
+    view.h = view.tile * state->maze.rows;
+    view.ox = VIEW_X + (VIEW_W - view.w) / 2;
+    view.oy = VIEW_Y + (VIEW_H - view.h) / 2;
+    return view;
 }
 
-static void update_movement(AppState *state)
+static int world_pixel(const GameView *view, float coordinate)
 {
-    int dx = 0;
-    int dy = 0;
-    int size = object_size(state);
-    int maximum_x;
-    int maximum_y;
-
-    if (state->paused) {
-        return;
-    }
-
-    if ((state->input.buttons & INPUT_LEFT) != 0U) dx -= state->speed;
-    if ((state->input.buttons & INPUT_RIGHT) != 0U) dx += state->speed;
-    if ((state->input.buttons & INPUT_UP) != 0U) dy -= state->speed;
-    if ((state->input.buttons & INPUT_DOWN) != 0U) dy += state->speed;
-
-    dx += analog_step(state->input.ana_l_h, state->speed);
-    dy += analog_step(state->input.ana_l_v, state->speed);
-
-    maximum_x = PLAYFIELD_X + PLAYFIELD_W - size - 4;
-    maximum_y = PLAYFIELD_Y + PLAYFIELD_H - size - 4;
-    state->x = clamp_int(state->x + dx, PLAYFIELD_X + 4, maximum_x);
-    state->y = clamp_int(state->y + dy, PLAYFIELD_Y + 4, maximum_y);
-
-    if (state->show_target) {
-        state->target_x += analog_step(state->input.ana_r_h, state->speed);
-        state->target_y += analog_step(state->input.ana_r_v, state->speed);
-        state->target_x = clamp_int(state->target_x, PLAYFIELD_X + 4,
-                                    PLAYFIELD_X + PLAYFIELD_W - TARGET_SIZE - 4);
-        state->target_y = clamp_int(state->target_y, PLAYFIELD_Y + 4,
-                                    PLAYFIELD_Y + PLAYFIELD_H - TARGET_SIZE - 4);
-    }
-
-    if (state->jump_ticks > 0) {
-        --state->jump_ticks;
-    }
+    return (int)(coordinate * (float)view->tile);
 }
 
-static int rectangles_overlap(int ax, int ay, int aw, int ah,
-                              int bx, int by, int bw, int bh)
-{
-    return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
-}
-
-static void update_touch(AppState *state)
-{
-    int touching = 0;
-
-    if (state->show_target) {
-        touching = rectangles_overlap(state->x, state->y, object_size(state),
-                                      object_size(state), state->target_x,
-                                      state->target_y, TARGET_SIZE, TARGET_SIZE);
-    }
-    if (touching && !state->was_touching) {
-        state->last_action = "TOUCH: TARGET HIT";
-    }
-    state->was_touching = touching;
-}
-
-static int jump_offset(const AppState *state)
-{
-    int phase;
-
-    if (state->jump_ticks <= 0) {
-        return 0;
-    }
-    phase = 12 - state->jump_ticks;
-    if (phase <= 6) {
-        return phase * 4;
-    }
-    return (12 - phase) * 4;
-}
-
-static void draw_playfield(SDL_Surface *screen, AppState *state)
+static void draw_item_markers(SDL_Surface *screen, const GameState *state, const GameView *view)
 {
     int i;
-    int size = object_size(state);
-    int object_y = state->y - jump_offset(state);
-    Uint32 object_color = object_colors[state->color_index][state->shade];
-
-    /* Keep the jump animation inside the playfield as well as the base position. */
-    if (object_y < PLAYFIELD_Y + 4) {
-        object_y = PLAYFIELD_Y + 4;
+    for (i = 0; i < state->keys_total; ++i) {
+        if (!state->keys[i].taken) {
+            int x = view->ox + world_pixel(view, (float)(state->keys[i].tile % state->maze.cols) + 0.5f);
+            int y = view->oy + world_pixel(view, (float)(state->keys[i].tile / state->maze.cols) + 0.5f);
+            draw_circle(screen, x, y, view->tile / 5, color_active);
+            draw_text(screen, x - 2, y - 5, "K", 1, color_background);
+        }
     }
-
-    draw_rect(screen, PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H,
-              color_panel);
-    for (i = 1; i < 8; ++i) {
-        draw_rect(screen, PLAYFIELD_X + i * PLAYFIELD_W / 8, PLAYFIELD_Y,
-                  1, PLAYFIELD_H, color_grid);
+    for (i = 0; i < GAME_MAX_FUSES; ++i) {
+        if (state->fuses[i].tile && !state->fuses[i].taken) {
+            int x = view->ox + world_pixel(view, (float)(state->fuses[i].tile % state->maze.cols) + 0.5f);
+            int y = view->oy + world_pixel(view, (float)(state->fuses[i].tile / state->maze.cols) + 0.5f);
+            draw_rect(screen, x - 4, y - 6, 8, 12, color_warning);
+            draw_text(screen, x - 2, y - 2, "F", 1, color_background);
+        }
     }
-    for (i = 1; i < 4; ++i) {
-        draw_rect(screen, PLAYFIELD_X, PLAYFIELD_Y + i * PLAYFIELD_H / 4,
-                  PLAYFIELD_W, 1, color_grid);
+    for (i = 0; i < GAME_MAX_RUSTY; ++i) {
+        if (state->rusty[i].tile && !state->rusty[i].taken) {
+            int x = view->ox + world_pixel(view, (float)(state->rusty[i].tile % state->maze.cols) + 0.5f);
+            int y = view->oy + world_pixel(view, (float)(state->rusty[i].tile / state->maze.cols) + 0.5f);
+            draw_circle(screen, x, y, view->tile / 6, color_muted);
+            draw_text(screen, x - 2, y - 2, "R", 1, color_background);
+        }
     }
-    draw_outline(screen, PLAYFIELD_X, PLAYFIELD_Y, PLAYFIELD_W, PLAYFIELD_H,
-                 color_border);
-    draw_text(screen, PLAYFIELD_X + 16, PLAYFIELD_Y + 12,
-              "LEFT STICK + D-PAD: MOVE", 2, color_muted);
-
-    if (state->show_target) {
-        draw_rect(screen, state->target_x, state->target_y,
-                  TARGET_SIZE, TARGET_SIZE, color_target);
-        draw_outline(screen, state->target_x, state->target_y,
-                     TARGET_SIZE, TARGET_SIZE,
-                     state->was_touching ? color_active : color_text);
+    for (i = 0; i < state->cells_total; ++i) {
+        if (!state->cells[i].taken) {
+            int x = view->ox + world_pixel(view, (float)(state->cells[i].tile % state->maze.cols) + 0.5f);
+            int y = view->oy + world_pixel(view, (float)(state->cells[i].tile / state->maze.cols) + 0.5f);
+            draw_rect(screen, x - 3, y - 5, 6, 10, color_safe);
+        }
     }
-
-    draw_rect(screen, state->x, object_y, size, size, object_color);
-    draw_outline(screen, state->x, object_y, size, size, color_text);
-}
-
-static void draw_analog_row(SDL_Surface *screen, AppState *state, int x, int y,
-                            const char *label, unsigned int value)
-{
-    int bar_width;
-
-    if (value > 255U) {
-        value = 255U;
-    }
-    draw_text(screen, x, y, label, 3, color_text);
-    format_uint(value, state->scratch);
-    draw_text(screen, x + 48, y, state->scratch, 3, color_text);
-    draw_rect(screen, x + 120, y + 3, 260, 12, color_border);
-    bar_width = (int)(value * 260U / 255U);
-    if (bar_width > 0) {
-        draw_rect(screen, x + 120, y + 3, bar_width, 12, color_active);
+    for (i = 0; i < state->shards_total; ++i) {
+        if (!state->shards[i].taken) {
+            int x = view->ox + world_pixel(view, (float)(state->shards[i].tile % state->maze.cols) + 0.5f);
+            int y = view->oy + world_pixel(view, (float)(state->shards[i].tile / state->maze.cols) + 0.5f);
+            draw_rect(screen, x - 2, y - 2, 4, 4, color_text);
+        }
     }
 }
 
-static void draw_side_panel(SDL_Surface *screen, AppState *state)
+static void draw_world(SDL_Surface *screen, const GameState *state, const GameView *view)
 {
-    int x = SIDE_X + 20;
+    int row;
+    int col;
+    int i;
+    SDL_Rect clip;
+    clip.x = VIEW_X;
+    clip.y = VIEW_Y;
+    clip.w = VIEW_W;
+    clip.h = VIEW_H;
+    SDL_SetClipRect(screen, &clip);
+    draw_rect(screen, VIEW_X, VIEW_Y, VIEW_W, VIEW_H, color_background);
 
+    for (row = 0; row < state->maze.rows; ++row) {
+        for (col = 0; col < state->maze.cols; ++col) {
+            int tile = row * state->maze.cols + col;
+            int x = view->ox + col * view->tile;
+            int y = view->oy + row * view->tile;
+            if (state->maze.walls[tile]) {
+                draw_rect(screen, x, y, view->tile, view->tile, color_wall);
+                draw_outline(screen, x + 1, y + 1, view->tile - 2, view->tile - 2, color_grid);
+            } else {
+                draw_rect(screen, x + 1, y + 1, view->tile - 2, view->tile - 2, color_floor);
+                if ((row + col) % 2 == 0) draw_rect(screen, x + 2, y + 2, 2, 2, color_grid);
+            }
+        }
+    }
+
+    /* Flashlight rays stop at the same navigation grid used by the game. */
+    if (state->light_on && !state->hidden) {
+        for (i = -12; i <= 12; ++i) {
+            float angle = state->facing + i * 0.052f;
+            float distance = 0.0f;
+            while (distance < 6.0f) {
+                float nx = state->px + cosf(angle) * (distance + 0.16f);
+                float ny = state->py + sinf(angle) * (distance + 0.16f);
+                int c = (int)floorf(nx);
+                int r = (int)floorf(ny);
+                if (c < 0 || r < 0 || c >= state->maze.cols || r >= state->maze.rows ||
+                    state->nav[r * state->maze.cols + c]) break;
+                distance += 0.16f;
+            }
+            draw_line(screen,
+                      view->ox + world_pixel(view, state->px),
+                      view->oy + world_pixel(view, state->py),
+                      view->ox + world_pixel(view, state->px + cosf(angle) * distance),
+                      view->oy + world_pixel(view, state->py + sinf(angle) * distance),
+                      color_active);
+        }
+    }
+
+    for (i = 0; i < state->door_count; ++i) {
+        int tile = state->doors[i].tile;
+        int x = view->ox + (tile % state->maze.cols) * view->tile;
+        int y = view->oy + (tile / state->maze.cols) * view->tile;
+        if (!state->doors[i].locked) {
+            draw_rect(screen, x + 2, y + 2, view->tile - 4, view->tile - 4, color_floor);
+        } else {
+            draw_rect(screen, x + 2, y + 2, view->tile - 4, view->tile - 4, color_active);
+            draw_outline(screen, x + 3, y + 3, view->tile - 6, view->tile - 6, color_warning);
+        }
+    }
+    for (i = 0; i < state->generator_count; ++i) {
+        int tile = state->generators[i].tile;
+        int x = view->ox + (tile % state->maze.cols) * view->tile + view->tile / 2;
+        int y = view->oy + (tile / state->maze.cols) * view->tile + view->tile / 2;
+        draw_rect(screen, x - view->tile / 4, y - view->tile / 4,
+                  view->tile / 2, view->tile / 2,
+                  state->generators[i].powered ? color_safe : color_warning);
+        draw_text(screen, x - 2, y - 2, "G", 1, color_background);
+    }
+    for (i = 0; i < state->locker_count; ++i) {
+        int tile = state->lockers[i].tile;
+        int x = view->ox + (tile % state->maze.cols) * view->tile + 3;
+        int y = view->oy + (tile / state->maze.cols) * view->tile + 3;
+        draw_outline(screen, x, y, view->tile - 6, view->tile - 6, color_muted);
+        draw_text(screen, x + 3, y + 3, "L", 1, color_muted);
+    }
+
+    {
+        int tile = state->maze.exit;
+        int x = view->ox + (tile % state->maze.cols) * view->tile + 3;
+        int y = view->oy + (tile / state->maze.cols) * view->tile + 3;
+        draw_rect(screen, x, y, view->tile - 6, view->tile - 6,
+                  state->exit_open ? color_safe : color_warning);
+        draw_text(screen, x + 2, y + 2, state->exit_open ? "EXIT" : "SEALED", 1, color_background);
+    }
+    draw_item_markers(screen, state, view);
+
+    for (i = 0; i < state->monster_count; ++i) {
+        int x = view->ox + world_pixel(view, state->monsters[i].x);
+        int y = view->oy + world_pixel(view, state->monsters[i].y);
+        draw_circle(screen, x, y, view->tile / 3, color_warning);
+        draw_rect(screen, x - 3, y - 2, 2, 2, color_background);
+        draw_rect(screen, x + 2, y - 2, 2, 2, color_background);
+    }
+    if (!state->hidden) {
+        int x = view->ox + world_pixel(view, state->px);
+        int y = view->oy + world_pixel(view, state->py);
+        draw_circle(screen, x, y, view->tile / 4 + 2, color_player);
+        draw_line(screen, x, y,
+                  x + (int)(cosf(state->facing) * view->tile),
+                  y + (int)(sinf(state->facing) * view->tile), color_background);
+    } else {
+        int tile = state->lockers[state->hide_index].tile;
+        int x = view->ox + (tile % state->maze.cols) * view->tile + view->tile / 2;
+        int y = view->oy + (tile / state->maze.cols) * view->tile + view->tile / 2;
+        draw_circle(screen, x, y, view->tile / 5, color_player);
+    }
+    SDL_SetClipRect(screen, NULL);
+    draw_outline(screen, VIEW_X, VIEW_Y, VIEW_W, VIEW_H, color_border);
+}
+
+static void draw_map(SDL_Surface *screen, const GameState *state, const GameView *view)
+{
+    int row;
+    int col;
+    int i;
+    SDL_Rect clip;
+    clip.x = VIEW_X;
+    clip.y = VIEW_Y;
+    clip.w = VIEW_W;
+    clip.h = VIEW_H;
+    SDL_SetClipRect(screen, &clip);
+    draw_rect(screen, VIEW_X, VIEW_Y, VIEW_W, VIEW_H, color_background);
+    draw_centered(screen, VIEW_X, VIEW_Y + 8, VIEW_W, "LABYRINTH MAP", 2, color_active);
+    for (row = 0; row < state->maze.rows; ++row) {
+        for (col = 0; col < state->maze.cols; ++col) {
+            int tile = row * state->maze.cols + col;
+            int x = view->ox + col * view->tile;
+            int y = view->oy + row * view->tile + 20;
+            if (state->maze.walls[tile]) draw_rect(screen, x, y, view->tile, view->tile, color_wall);
+            else draw_rect(screen, x + 1, y + 1, view->tile - 2, view->tile - 2, color_floor);
+        }
+    }
+    for (i = 0; i < state->keys_total; ++i) {
+        if (!state->keys[i].taken) {
+            int tile = state->keys[i].tile;
+            draw_rect(screen, view->ox + (tile % state->maze.cols) * view->tile + 2,
+                      view->oy + (tile / state->maze.cols) * view->tile + 22, 4, 4, color_active);
+        }
+    }
+    for (i = 0; i < state->generator_count; ++i) {
+        int tile = state->generators[i].tile;
+        draw_rect(screen, view->ox + (tile % state->maze.cols) * view->tile + 2,
+                  view->oy + (tile / state->maze.cols) * view->tile + 22, 5, 5,
+                  state->generators[i].powered ? color_safe : color_warning);
+    }
+    {
+        int tile = state->maze.exit;
+        draw_outline(screen, view->ox + (tile % state->maze.cols) * view->tile + 1,
+                     view->oy + (tile / state->maze.cols) * view->tile + 21,
+                     view->tile - 2, view->tile - 2, state->exit_open ? color_safe : color_warning);
+    }
+    {
+        int x = view->ox + world_pixel(view, state->px);
+        int y = view->oy + world_pixel(view, state->py) + 20;
+        draw_circle(screen, x, y, 4, color_player);
+    }
+    SDL_SetClipRect(screen, NULL);
+    draw_outline(screen, VIEW_X, VIEW_Y, VIEW_W, VIEW_H, color_border);
+    draw_text(screen, VIEW_X + 12, VIEW_Y + VIEW_H - 22, "SELECT: CLOSE MAP", 1, color_muted);
+}
+
+static void draw_bar(SDL_Surface *screen, int x, int y, int width,
+                     const char *label, float value, Uint32 color)
+{
+    char text[64];
+    int filled = (int)(value * (float)(width - 4));
+    if (filled < 0) filled = 0;
+    if (filled > width - 4) filled = width - 4;
+    snprintf(text, sizeof(text), "%s %d%%", label, (int)(value * 100.0f + 0.5f));
+    draw_text(screen, x, y, text, 1, color_text);
+    draw_rect(screen, x, y + 10, width, 7, color_background);
+    draw_outline(screen, x, y + 10, width, 7, color_border);
+    draw_rect(screen, x + 2, y + 12, filled, 3, color);
+}
+
+static void draw_hud(SDL_Surface *screen, const GameState *state)
+{
+    char text[160];
+    int y = SIDE_Y + 18;
     draw_rect(screen, SIDE_X, SIDE_Y, SIDE_W, SIDE_H, color_panel);
     draw_outline(screen, SIDE_X, SIDE_Y, SIDE_W, SIDE_H, color_border);
-    draw_text(screen, x, SIDE_Y + 18, "ANALOG INPUT", 3, color_text);
-
-    draw_analog_row(screen, state, x, SIDE_Y + 60, "LX", state->input.ana_l_h);
-    draw_analog_row(screen, state, x, SIDE_Y + 105, "LY", state->input.ana_l_v);
-    draw_analog_row(screen, state, x, SIDE_Y + 150, "RX", state->input.ana_r_h);
-    draw_analog_row(screen, state, x, SIDE_Y + 195, "RY", state->input.ana_r_v);
-
-    draw_text(screen, x, SIDE_Y + 230, "SIZE", 2, color_muted);
-    format_uint((unsigned int)(state->size_index + 1), state->scratch);
-    draw_text(screen, x + 42, SIDE_Y + 230, state->scratch, 2, color_text);
-    draw_text(screen, x + 112, SIDE_Y + 230, "SPEED", 2, color_muted);
-    format_uint((unsigned int)state->speed, state->scratch);
-    draw_text(screen, x + 166, SIDE_Y + 230, state->scratch, 2, color_text);
-    draw_text(screen, x + 236, SIDE_Y + 230, "LIGHT", 2, color_muted);
-    format_uint((unsigned int)(state->shade + 1), state->scratch);
-    draw_text(screen, x + 292, SIDE_Y + 230, state->scratch, 2, color_text);
-    draw_text(screen, x, SIDE_Y + 252, "DEADZONE 15", 2, color_muted);
-}
-
-static void draw_indicator(SDL_Surface *screen, int index, AppState *state)
-{
-    int column = index % GRID_COLUMNS;
-    int row = index / GRID_COLUMNS;
-    int x = GRID_X + column * (GRID_CELL_W + GRID_GAP_X);
-    int y = GRID_Y + row * (GRID_CELL_H + GRID_GAP_Y);
-    int pressed = state->pad_connected &&
-                  (state->input.buttons & button_indicators[index].mask) != 0U;
-    Uint32 fill = pressed ? color_active : color_panel;
-    Uint32 border = pressed ? color_active : color_border;
-    Uint32 text = pressed ? color_background : color_text;
-
-    draw_rect(screen, x, y, GRID_CELL_W, GRID_CELL_H, fill);
-    draw_outline(screen, x, y, GRID_CELL_W, GRID_CELL_H, border);
-    draw_text_centered(screen, x, y, GRID_CELL_W, GRID_CELL_H,
-                       button_indicators[index].label, 2, text);
-}
-
-static void draw_grid(SDL_Surface *screen, AppState *state)
-{
-    unsigned int i;
-    int ps_x = GRID_X + 2 * (GRID_CELL_W + GRID_GAP_X);
-    int ps_y = GRID_Y + 2 * (GRID_CELL_H + GRID_GAP_Y);
-
-    for (i = 0; i < sizeof(button_indicators) / sizeof(button_indicators[0]); ++i) {
-        draw_indicator(screen, (int)i, state);
+    draw_text(screen, SIDE_X + 16, y, "TUNG TUNG", 2, color_warning); y += 24;
+    draw_text(screen, SIDE_X + 16, y, "SCARY LABYRINTH", 1, color_active); y += 28;
+    snprintf(text, sizeof(text), "LEVEL %d  SCORE %d", state->level, state->score);
+    draw_text(screen, SIDE_X + 16, y, text, 1, color_text); y += 22;
+    snprintf(text, sizeof(text), "LIVES %d  TIME %d", state->lives, (int)state->time);
+    draw_text(screen, SIDE_X + 16, y, text, 1, color_text); y += 28;
+    snprintf(text, sizeof(text), "KEYS %d/%d", state->keys_collected, state->keys_total);
+    draw_text(screen, SIDE_X + 16, y, text, 1, state->keys_collected >= state->keys_total ? color_safe : color_active); y += 20;
+    snprintf(text, sizeof(text), "POWER %d/%d", state->power_count, state->generator_count);
+    draw_text(screen, SIDE_X + 16, y, text, 1, state->power_count >= state->generator_count ? color_safe : color_warning); y += 20;
+    snprintf(text, sizeof(text), "RUSTY %d  FUSE %d/%d", state->rusty_keys, state->fuses_held, state->fuses_total);
+    draw_text(screen, SIDE_X + 16, y, text, 1, color_text); y += 28;
+    draw_bar(screen, SIDE_X + 16, y, SIDE_W - 32, "BATTERY", state->battery / 100.0f,
+             state->light_on ? color_active : color_muted); y += 32;
+    draw_bar(screen, SIDE_X + 16, y, SIDE_W - 32, "STAMINA", state->stamina / 100.0f,
+             state->exhausted ? color_muted : color_safe); y += 32;
+    draw_text(screen, SIDE_X + 16, y, state->light_on ? "LIGHT ON" : "LIGHT OFF", 1, color_active); y += 20;
+    if (state->hidden) draw_text(screen, SIDE_X + 16, y, "HIDDEN", 1, color_safe);
+    else if (state->crouching) draw_text(screen, SIDE_X + 16, y, "CROUCHED", 1, color_safe);
+    y += 30;
+    if (state->prompt_type != GAME_PROMPT_NONE && state->mode == GAME_PLAYING) {
+        draw_wrapped(screen, SIDE_X + 16, y, SIDE_W - 32, state->prompt, 1, color_active);
+        y += 34;
+        if (state->prompt_progress > 0.0f) {
+            draw_bar(screen, SIDE_X + 16, y, SIDE_W - 32, "USE", state->prompt_progress, color_active);
+            y += 32;
+        }
     }
-
-    /* The PS button is a system event, not a padData digital bit. */
-    draw_rect(screen, ps_x, ps_y, GRID_CELL_W, GRID_CELL_H, color_panel);
-    draw_outline(screen, ps_x, ps_y, GRID_CELL_W, GRID_CELL_H, color_border);
-    draw_text_centered(screen, ps_x, ps_y, GRID_CELL_W, GRID_CELL_H,
-                       "PS: EXIT", 2, color_muted);
-}
-
-static void draw_status(SDL_Surface *screen, AppState *state)
-{
-    const char *status;
-    Uint32 color = color_text;
-
-    if (!state->pad_ready) {
-        status = "PAD INIT ERROR";
-        color = color_warning;
-    } else if (!state->pad_connected) {
-        status = "PAD 0: DISCONNECTED";
-        color = color_warning;
-    } else if (state->paused) {
-        status = "PAD 0: CONNECTED - PAUSED";
-    } else {
-        status = "PAD 0: CONNECTED";
+    if (state->message_timer > 0.0f && state->message[0] != '\0') {
+        draw_wrapped(screen, SIDE_X + 16, SIDE_Y + SIDE_H - 100, SIDE_W - 32,
+                     state->message, 1, color_text);
     }
-    draw_text(screen, 32, 76, status, 3, color);
+    draw_text(screen, SIDE_X + 16, SIDE_Y + SIDE_H - 48, pad.connected ? "PAD 0: CONNECTED" : "PAD 0: DISCONNECTED", 1,
+              pad.connected ? color_safe : color_warning);
 }
 
-static void draw_frame(SDL_Surface *screen, AppState *state)
+static void draw_frame(SDL_Surface *screen)
 {
-    (void)SDL_FillRect(screen, NULL, color_background);
-    draw_text(screen, 32, 22, "PS3 DUALSHOCK 3 TEST", 4, color_text);
-    draw_status(screen, state);
-    draw_playfield(screen, state);
-    draw_side_panel(screen, state);
-    draw_grid(screen, state);
+    GameView view = make_view(&game);
+    draw_rect(screen, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, color_background);
+    draw_text(screen, VIEW_X, 24, "TUNG TUNG SCARY - PS3 LABYRINTH", 2, color_text);
+    draw_text(screen, VIEW_X, 60, pad.connected ? "DUALSHOCK 3 READY" : "CONNECT DUALSHOCK 3 TO PORT 0", 1,
+              pad.connected ? color_safe : color_warning);
+    if (game.map_visible) draw_map(screen, &game, &view);
+    else draw_world(screen, &game, &view);
+    draw_hud(screen, &game);
 
-    draw_text(screen, 32, 590, state->last_action, 3, color_active);
-    draw_text(screen, 32, 625,
-              "LEFT STICK/D-PAD: MOVE   RIGHT STICK: TARGET", 2, color_muted);
-    draw_text(screen, 32, 650,
-              "CROSS: JUMP  CIRCLE: RESET  SQUARE: SIZE  TRIANGLE: COLOR",
-              2, color_muted);
-    draw_text(screen, 32, 675,
-              "L1/R1: SPEED  L2/R2: LIGHT  START: PAUSE  PS: EXIT",
-              2, color_muted);
+    if (game.mode == GAME_PAUSED) {
+        draw_rect(screen, VIEW_X + 180, VIEW_Y + 220, 580, 140, color_panel);
+        draw_outline(screen, VIEW_X + 180, VIEW_Y + 220, 580, 140, color_active);
+        draw_centered(screen, VIEW_X + 180, VIEW_Y + 250, 580, "PAUSED", 3, color_active);
+        draw_centered(screen, VIEW_X + 180, VIEW_Y + 300, 580, "START TO RESUME", 1, color_text);
+    } else if (game.mode == GAME_LEVEL_COMPLETE || game.mode == GAME_OVER || game.mode == GAME_WON) {
+        const char *title = game.mode == GAME_LEVEL_COMPLETE ? "LEVEL CLEAR" :
+                            game.mode == GAME_WON ? "YOU ESCAPED" : "GAME OVER";
+        draw_rect(screen, VIEW_X + 150, VIEW_Y + 210, 640, 170, color_panel);
+        draw_outline(screen, VIEW_X + 150, VIEW_Y + 210, 640, 170, color_active);
+        draw_centered(screen, VIEW_X + 150, VIEW_Y + 240, 640, title, 3, color_active);
+        draw_centered(screen, VIEW_X + 150, VIEW_Y + 300, 640, "CROSS OR START TO CONTINUE", 1, color_text);
+    }
+    draw_text(screen, VIEW_X, SCREEN_HEIGHT - 60, "LS MOVE  RS AIM  L1 RUN  L2 CROUCH  CROSS USE  TRI LIGHT  SELECT MAP  START PAUSE  PS EXIT", 1, color_muted);
 }
 
 static void system_callback(u64 status, u64 param, void *user_data)
 {
     (void)param;
     (void)user_data;
-
-    /* Pressing PS on the console produces SYSUTIL_EXIT_GAME. */
-    if (status == SYSUTIL_EXIT_GAME) {
-        running = 0;
-    }
+    if (status == SYSUTIL_EXIT_GAME) running = 0;
 }
 
 int main(int argc, char **argv)
@@ -803,7 +674,7 @@ int main(int argc, char **argv)
     SDL_Surface *screen;
     int callback_registered = 0;
     int pad_ready = 0;
-
+    Uint32 previous_ticks;
     (void)argc;
     (void)argv;
 
@@ -811,7 +682,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
-
     screen = SDL_SetVideoMode(SCREEN_WIDTH, SCREEN_HEIGHT, 32,
                               SDL_FULLSCREEN | SDL_HWSURFACE | SDL_DOUBLEBUF);
     if (screen == NULL) {
@@ -819,73 +689,57 @@ int main(int argc, char **argv)
         SDL_Quit();
         return 1;
     }
-
-    /* SDL's PS3 backend flips through GCM; request vertical-sync flips. */
     gcmSetFlipMode(GCM_FLIP_VSYNC);
-    init_app(&app, screen);
-
+    init_colors(screen);
+    game_init(&game, 1, (unsigned int)SDL_GetTicks());
     memset(&padinfo, 0, sizeof(padinfo));
     memset(&paddata, 0, sizeof(paddata));
-
+    clear_input(&pad);
     if (ioPadInit(7) == PAD_OK) {
         pad_ready = 1;
         pad_initialized = 1;
-        app.pad_ready = 1;
     } else {
         fprintf(stderr, "ioPadInit(7) failed\n");
     }
-
-    if (sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, system_callback, NULL) ==
-        SYSUTIL_OK) {
+    if (sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, system_callback, NULL) == SYSUTIL_OK) {
         callback_registered = 1;
     } else {
         fprintf(stderr, "sysUtilRegisterCallback failed\n");
     }
-
     running = 1;
+    previous_ticks = SDL_GetTicks();
     while (running) {
-        /* Pump PS/XMB events before reading the controller every frame. */
+        Uint32 now;
+        float dt;
+        GameInput input;
         sysUtilCheckCallback();
-        if (!running) {
-            break;
-        }
-
+        if (!running) break;
         while (SDL_PollEvent(&sdl_event)) {
-            if (sdl_event.type == SDL_QUIT) {
-                running = 0;
-            }
+            if (sdl_event.type == SDL_QUIT) running = 0;
         }
-        if (!running) {
-            break;
-        }
-
-        read_controller(&app);
-        handle_actions(&app);
-        update_movement(&app);
-        update_touch(&app);
-
+        if (!running) break;
+        read_controller(&pad);
+        make_game_input(&input);
+        now = SDL_GetTicks();
+        dt = (float)(now - previous_ticks) / 1000.0f;
+        previous_ticks = now;
+        if (dt <= 0.0f || dt > 0.25f) dt = 1.0f / 60.0f;
+        game_update(&game, dt, &input);
         if (SDL_LockSurface(screen) < 0) {
             fprintf(stderr, "SDL_LockSurface failed: %s\n", SDL_GetError());
             running = 0;
             break;
         }
-        draw_frame(screen, &app);
+        draw_frame(screen);
         SDL_UnlockSurface(screen);
-
-        /* Double buffering plus GCM_FLIP_VSYNC keeps presentation tearing-free. */
         if (SDL_Flip(screen) != 0) {
             fprintf(stderr, "SDL_Flip failed: %s\n", SDL_GetError());
             running = 0;
             break;
         }
     }
-
-    if (callback_registered) {
-        (void)sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
-    }
-    if (pad_ready) {
-        (void)ioPadEnd();
-    }
+    if (callback_registered) (void)sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
+    if (pad_ready) (void)ioPadEnd();
     pad_initialized = 0;
     SDL_Quit();
     return 0;

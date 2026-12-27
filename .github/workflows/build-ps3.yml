@@ -21,6 +21,14 @@ jobs:
             gcc make libelf-dev zlib1g-dev libgmp-dev libssl-dev \
             python3 python3-dev
 
+      - name: Test portable PS3 game core
+        run: |
+          set -euo pipefail
+          test_binary="$RUNNER_TEMP/ps3-game-core-test"
+          gcc -std=c99 -Wall -Wextra -Werror \
+            ps3/source/game.c ps3/tests/game_test.c -lm -o "$test_binary"
+          "$test_binary"
+
       - name: Download and verify the PS3 SDK
         run: |
           set -euo pipefail

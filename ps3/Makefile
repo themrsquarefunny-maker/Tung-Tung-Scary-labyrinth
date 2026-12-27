@@ -28,7 +28,7 @@ TARGET := HBRW00001
 BUILD := build
 SOURCES := source
 
-TITLE := Tung Tung Scary - PS3 Input Test
+TITLE := Tung Tung Scary - PS3 Labyrinth
 APPID := HBRW00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 PKGFILES :=
