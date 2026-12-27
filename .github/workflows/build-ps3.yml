@@ -160,7 +160,7 @@ jobs:
               data = Path(filename).read_bytes()
               if len(data) < 0x80 or data[:4] != b"\x7fPKG":
                   raise ValueError(f"{filename}: invalid or truncated PKG header")
-              return {
+              result = {
                   "file": Path(filename).name,
                   "bytes": len(data),
                   "sha256": sha256(data),
@@ -170,7 +170,14 @@ jobs:
                   "declared_package_bytes": be64(data, 0x18),
                   "data_offset": be64(data, 0x20),
                   "data_bytes": be64(data, 0x28),
+                  "header_sha1_matches": len(data) >= 0x90 and data[0x80:0x90] == hashlib.sha1(data[:0x80]).digest()[3:19],
+                  "meta_sha1_matches": len(data) >= 0x110 and data[0x100:0x110] == hashlib.sha1(data[0xc0:0x100]).digest()[3:19],
               }
+              if data[4:6] == b"\x80\x00" and len(data) >= 0x20:
+                  result["finalized_sha1_matches"] = (
+                      hashlib.sha1(data[:-0x20]).digest() == data[-0x20:-0x0c]
+                  )
+              return result
 
           def inspect_sfo(data):
               if len(data) < 20 or data[:4] != b"\0PSF":
@@ -239,12 +246,28 @@ jobs:
                   })
                   if block_type == 3 and block_size >= 0x90 and digest_offset + block_size <= len(data):
                       npd = data[digest_offset + 16:digest_offset + block_size]
-                      result["npdrm"] = {
+                      npd_result = {
                           "magic": npd[:4].hex(),
                           "drm_type": be32(npd, 8),
                           "content_id": text(npd[16:64]),
-                          "file_sha1_prefix": npd[64:80].hex(),
                       }
+                      if be16(data, 8) == 0x8000:
+                          npd_result.update({
+                              "layout": "packaged_fake_self",
+                              "file_sha1": npd[64:80].hex(),
+                              "not_sha1": npd[80:96].hex(),
+                              "not_xor_klicensee_sha1": npd[96:112].hex(),
+                              "nulls": npd[112:128].hex(),
+                          })
+                      else:
+                          npd_result.update({
+                              "layout": "signed_npdrm",
+                              "hash_unknown": npd[64:80].hex(),
+                              "hash1": npd[80:96].hex(),
+                              "hash2": npd[96:112].hex(),
+                              "padding": npd[112:128].hex(),
+                          })
+                      result["npdrm"] = npd_result
                   if next_block != 1 or block_size == 0:
                       break
                   digest_offset += block_size
@@ -252,6 +275,12 @@ jobs:
               return result
 
           packages = [inspect_package(name) for name in ("HBRW00001.pkg", "HBRW00001.gnpdrm.pkg")]
+          ps3dev = os.environ.get("PS3DEV")
+          build_txt_path = Path(ps3dev) / "build.txt" if ps3dev else None
+          build_txt = (
+              build_txt_path.read_text(encoding="utf-8", errors="replace")
+              if build_txt_path and build_txt_path.is_file() else None
+          )
           sfo = inspect_sfo((root / "PARAM.SFO").read_bytes())
           eboot = inspect_eboot((root / "USRDIR" / "EBOOT.BIN").read_bytes())
           files = [
@@ -267,6 +296,8 @@ jobs:
               "debug_extracted_files": files,
               "param_sfo": sfo,
               "eboot": eboot,
+              "ps3dev_build_txt_present": build_txt is not None,
+              "ps3dev_build_txt": build_txt,
           }
           report_path.write_text(json.dumps(report, indent=2, ensure_ascii=True) + "\n")
           print(json.dumps(report, indent=2, ensure_ascii=True))
@@ -278,6 +309,8 @@ jobs:
                   "TITLE", "TITLE_ID", "CATEGORY", "BOOTABLE", "PS3_SYSTEM_VER"
               )},
               "eboot": eboot,
+              "ps3dev_build_txt_present": build_txt is not None,
+              "ps3dev_build_txt": build_txt,
           }
           message = json.dumps(summary, ensure_ascii=True, separators=(",", ":"))
           message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
