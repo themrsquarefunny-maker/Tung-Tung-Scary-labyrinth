@@ -125,7 +125,7 @@ jobs:
             echo "::error title=PS3 package inspection::USRDIR/EBOOT.BIN was not extracted"
             exit 1
           fi
-          python3 - "$pkg_root" "$report" <<'PY'
+          python3 - "$pkg_root" "$report" build/pkg <<'PY'
           import hashlib
           import json
           import os
@@ -134,6 +134,7 @@ jobs:
 
           root = Path(sys.argv[1])
           report_path = Path(sys.argv[2])
+          source_root = Path(sys.argv[3])
 
           def be16(data, offset):
               return int.from_bytes(data[offset:offset + 2], "big")
@@ -274,6 +275,79 @@ jobs:
               result["digest_blocks"] = blocks
               return result
 
+          def pkg_context(key, counter=0):
+              ctx = bytearray(64)
+              ctx[0:8] = key[:8]
+              ctx[8:16] = key[:8]
+              ctx[16:24] = key[8:16]
+              ctx[24:32] = key[8:16]
+              ctx[0x38:0x40] = counter.to_bytes(8, "big")
+              return ctx
+
+          def pkg_crypt(data, key, counter=0):
+              ctx = pkg_context(key, counter)
+              result = bytearray()
+              for offset in range(0, len(data), 0x10):
+                  stream = hashlib.sha1(ctx).digest()
+                  block = data[offset:offset + 0x10]
+                  result.extend(value ^ stream[index] for index, value in enumerate(block))
+                  counter = (counter + 1) & 0xFFFFFFFFFFFFFFFF
+                  ctx[0x38:0x40] = counter.to_bytes(8, "big")
+              return bytes(result)
+
+          def inspect_qa(data, source_root):
+              item_count = be32(data, 20)
+              data_offset = be64(data, 32)
+              data_size = be64(data, 40)
+              if data_offset + data_size > len(data):
+                  raise ValueError("HBRW00001.pkg: encrypted data area is truncated")
+              decrypted = pkg_crypt(data[data_offset:data_offset + data_size], data[0x60:0x70])
+              entries = []
+              for index in range(item_count):
+                  offset = index * 0x20
+                  if offset + 0x20 > len(decrypted):
+                      raise ValueError("HBRW00001.pkg: truncated file descriptor")
+                  name_offset = be32(decrypted, offset)
+                  name_length = be32(decrypted, offset + 4)
+                  if name_offset + name_length > len(decrypted):
+                      raise ValueError("HBRW00001.pkg: truncated file name")
+                  name = text(decrypted[name_offset:name_offset + name_length])
+                  if name.startswith("/"):
+                      name = name[1:]
+                  entries.append({
+                      "name": name,
+                      "name_length": name_length,
+                      "flags": be32(decrypted, offset + 24),
+                  })
+              descriptor_size = item_count * 0x20 + sum(
+                  (entry["name_length"] + 0x0f) & ~0x0f for entry in entries
+              )
+              if descriptor_size > len(decrypted):
+                  raise ValueError("HBRW00001.pkg: truncated descriptor area")
+              qa = hashlib.sha1()
+              for entry in entries:
+                  if (entry["flags"] & 0xff) == 4:
+                      continue
+                  source = source_root / entry["name"]
+                  if not source.is_file():
+                      raise ValueError(f"Missing original package input: {source}")
+                  qa.update(source.read_bytes())
+              header = bytearray(data[:0x80])
+              header[0x30:0x80] = bytes(0x50)
+              qa.update(header)
+              qa.update(decrypted[:descriptor_size])
+              calculated = qa.digest()[:16]
+              licensee = pkg_crypt(
+                  data[0x70:0x80], data[0x60:0x70], 0xFFFFFFFFFFFFFFFF
+              )
+              return {
+                  "checked": True,
+                  "matches": calculated == data[0x60:0x70],
+                  "calculated": calculated.hex(),
+                  "stored": data[0x60:0x70].hex(),
+                  "klicensee_zero": licensee == bytes(0x10),
+              }
+
           packages = [inspect_package(name) for name in ("HBRW00001.pkg", "HBRW00001.gnpdrm.pkg")]
           ps3dev = os.environ.get("PS3DEV")
           build_txt_path = Path(ps3dev) / "build.txt" if ps3dev else None
@@ -281,6 +355,7 @@ jobs:
               build_txt_path.read_text(encoding="utf-8", errors="replace")
               if build_txt_path and build_txt_path.is_file() else None
           )
+          qa = inspect_qa(Path("HBRW00001.pkg").read_bytes(), source_root)
           sfo = inspect_sfo((root / "PARAM.SFO").read_bytes())
           eboot = inspect_eboot((root / "USRDIR" / "EBOOT.BIN").read_bytes())
           files = [
@@ -293,6 +368,7 @@ jobs:
           ]
           report = {
               "packages": packages,
+              "debug_qa": qa,
               "debug_extracted_files": files,
               "param_sfo": sfo,
               "eboot": eboot,
@@ -304,6 +380,7 @@ jobs:
 
           summary = {
               "packages": packages,
+              "qa": qa,
               "files": files,
               "sfo": {key: sfo.get(key) for key in (
                   "TITLE", "TITLE_ID", "CATEGORY", "BOOTABLE", "PS3_SYSTEM_VER"
